@@ -2144,3 +2144,20 @@ msgstr ""
 msgid "Could not return to the open world after the Echo box step: {error}"
 msgstr ""
 "No se pudo volver al mundo abierto tras el paso de la caja de Eco: {error}"
+
+
+#: src/task/gathering/route_task.py
+msgid "Scarletthorn gathering (experimental)"
+msgstr "Recolección de escarlasta (experimental)"
+
+#: src/task/gathering/route_task.py
+msgid "Use a living melee character. Follow tracked Scarletthorn in the recorded coastal area, or gather the three western camp deposits. Stops when localization or loot cannot be confirmed."
+msgstr "Usa un personaje cuerpo a cuerpo con vida. Recoge la escarlasta rastreada en la zona costera registrada o en los tres depósitos al oeste del campamento. Se detiene si no puede confirmar la ubicación o los avisos de objetos obtenidos."
+
+#: src/task/gathering/route_task.py
+msgid "Western camp route"
+msgstr "Usar la ruta fija al oeste del campamento"
+
+#: src/task/gathering/route_task.py
+msgid "Only enable for the recorded western camp route; otherwise use the selected tracked area."
+msgstr "Activa esta opción solo para la ruta registrada al oeste del campamento; de lo contrario, se usa la zona de seguimiento seleccionada."
