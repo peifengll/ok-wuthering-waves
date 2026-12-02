@@ -45,6 +45,12 @@ def find_visible_ore(frame) -> list[Box]:
         pink_count = cv2.countNonZero(pink[y:y + h, x:x + w])
         if pink_count < 250:
             continue
+        # Sunset clouds can share the pink hue and sit above dark blue rock.
+        # Require the observed crystal facets' internal edges, rather than a
+        # tall box: genuine tilted deposits can be wider than they are high.
+        facets = cv2.cvtColor(image[y:y + h, x:x + w], cv2.COLOR_BGR2GRAY)
+        if cv2.countNonZero(cv2.Canny(facets, 50, 100)) < .05 * w * h:
+            continue
         context = hsv[max(0, y - 20):min(720, y + h + 20),
                       max(0, x - 20):min(1280, x + w + 20)]
         cool_rock = ((context[:, :, 0] >= 85) & (context[:, :, 0] <= 125)

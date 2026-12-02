@@ -53,18 +53,14 @@ class TestGatheringVisualSearch(unittest.TestCase):
     def test_fractional_camera_correction_uses_mouse_event_integer_units(self):
         deltas = []
         class Video:
-            async def is_visible(self):
-                return True
             async def evaluate(self, source, delta):
                 deltas.append(delta)
                 return int(delta) == delta  # MouseEvent movementX is a signed long.
-        class Page:
-            async def query_selector_all(self, selector):
-                return [Video()]
-        capture = SimpleNamespace(page=Page(), run_in_loop=asyncio.run)
+        capture = SimpleNamespace(page=object(), run_in_loop=asyncio.run)
         task = SimpleNamespace(prepare_input=lambda: None, next_frame=lambda: None,
             sleep=lambda _: None, executor=SimpleNamespace(interaction=SimpleNamespace(capture=capture)))
-        Task.turn_camera(task, 37.6)
+        with patch.object(route_task, 'get_game_surface', return_value=Video()):
+            Task.turn_camera(task, 37.6)
         self.assertEqual([38], deltas)
 
     def task(self):

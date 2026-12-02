@@ -2441,6 +2441,18 @@
       "file_name": "scarletthorn-map-tracking-basket-1080.png",
       "width": 1920,
       "height": 1080
+    },
+    {
+      "id": 322,
+      "file_name": "scarletthorn-minimap-tracking.png",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "id": 323,
+      "file_name": "scarletthorn-minimap-tracking-small.png",
+      "width": 1920,
+      "height": 1080
     }
   ],
   "annotations": [
@@ -7024,6 +7036,32 @@
       ],
       "area": 2000.0,
       "iscrowd": 0
+    },
+    {
+      "id": 490,
+      "image_id": 322,
+      "category_id": 328,
+      "bbox": [
+        180.0,
+        114.0,
+        24.0,
+        18.0
+      ],
+      "area": 432.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 491,
+      "image_id": 323,
+      "category_id": 329,
+      "bbox": [
+        99.0,
+        138.0,
+        23.0,
+        18.0
+      ],
+      "area": 414.0,
+      "iscrowd": 0
     }
   ],
   "categories": [
@@ -8650,6 +8688,16 @@
     {
       "id": 327,
       "name": "scarletthorn_map_tracking_basket_1080",
+      "supercategory": ""
+    },
+    {
+      "id": 328,
+      "name": "scarletthorn_minimap_tracking",
+      "supercategory": ""
+    },
+    {
+      "id": 329,
+      "name": "scarletthorn_minimap_tracking_small",
       "supercategory": ""
     }
   ]

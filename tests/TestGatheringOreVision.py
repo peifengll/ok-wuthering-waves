@@ -64,6 +64,21 @@ class TestGatheringOreVision(unittest.TestCase):
                 self.assertTrue(1630 * scale <= box.x + box.width / 2 <= 1760 * scale)
                 self.assertTrue(370 * scale <= box.y + box.height / 2 <= 710 * scale)
 
+    def test_real_sunset_sky_beside_blue_rock_is_not_a_crystal(self):
+        import numpy as np
+
+        # Unedited local crop from the false positive at (1406,339,152,92).
+        # Only sky/rock pixels are retained; the account watermark is absent.
+        crop = self.image(FIXTURES / 'scarletthorn-sunset-sky-rock.png')
+        self.assertEqual((260, 260, 3), crop.shape)
+        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frame[300:560, 1370:1630] = crop
+        for width, height in ((1920, 1080), (1280, 720)):
+            with self.subTest(width=width):
+                capture = frame if width == 1920 else cv2.resize(
+                    frame, (width, height), interpolation=cv2.INTER_CUBIC)
+                self.assertEqual([], find_visible_ore(capture))
+
     def test_boxes_use_the_input_frame_coordinate_space(self):
         frame = self.image(ROOT / 'ok_templates/scarletthorn-node-visible.png')
         large = cv2.resize(frame, (1920, 1080), interpolation=cv2.INTER_CUBIC)
