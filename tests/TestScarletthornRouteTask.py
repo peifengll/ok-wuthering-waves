@@ -1,6 +1,7 @@
 from pathlib import Path
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 import json
 import tempfile
 
@@ -10,6 +11,7 @@ from tests.TestGatheringMapVision import FeatureTask
 from src.task.gathering.route_task import Task
 from src.task.gathering.navigation import Point
 from ok import Box
+from ok import TaskDisabledException
 from src.task.gathering.receipts import ScarletthornReceipts
 
 
@@ -17,6 +19,33 @@ FIXTURES = Path(__file__).resolve().parent / 'images/gathering'
 
 
 class TestScarletthornRouteTask(unittest.TestCase):
+    def test_user_stop_only_releases_inputs_without_beacon_return(self):
+        events = []
+        def stopped(*args, **kwargs):
+            raise TaskDisabledException()
+        with tempfile.TemporaryDirectory() as directory:
+            task = SimpleNamespace(_start_ready=True, _tracked_target=Point(1208, 966),
+                artifact_directory=directory, info_set=lambda *args: None,
+                fly_to_reference=stopped, return_to_safe_beacon=lambda: events.append('return'),
+                executor=SimpleNamespace(interaction=SimpleNamespace(
+                    send_key_up=lambda key: events.append(key), mouse_up=lambda key: events.append(key))),
+                log_warning=lambda _: None)
+            with self.assertRaises(TaskDisabledException):
+                Task.run(task)
+        self.assertNotIn('return', events)
+        self.assertEqual(9, len(events))
+
+    def test_disconnected_helper_error_is_presented_in_chinese_without_further_input_checks(self):
+        warnings = []
+        task = SimpleNamespace(log_warning=warnings.append)
+        with patch('src.task.gathering.route_task.ensure_cloud_session_connected',
+                   side_effect=RuntimeError('Cloud session disconnected; gathering stopped')):
+            with patch('src.task.gathering.route_task.ensure_cloud_frames_advance') as stream:
+                with self.assertRaisesRegex(RuntimeError, '云游戏连接已断开'):
+                    Task.prepare_input(task)
+                stream.assert_not_called()
+        self.assertEqual(1, len(warnings))
+
     def receipt_task(self, readings):
         events, logs = [], []
         sequence = iter(readings)
@@ -25,7 +54,7 @@ class TestScarletthornRouteTask(unittest.TestCase):
             events.append(('ocr', tuple(texts)))
             return texts
         frame = cv2.imread(str(FIXTURES.parents[2] / 'ok_templates/scarletthorn-nodes-close.png'))
-        task = SimpleNamespace(frame=frame, next_frame=lambda: None,
+        task = SimpleNamespace(frame=frame, next_frame=lambda: None, defend_if_needed=lambda: False,
             prepare_input=lambda: None, send_key=lambda *args, **kwargs: None,
             in_team_and_world=lambda: True,
             sleep=lambda duration: events.append(('wait', duration)),
@@ -55,11 +84,49 @@ class TestScarletthornRouteTask(unittest.TestCase):
         self.assertEqual(2, Task.mine_visible_nodes(task, ScarletthornReceipts(), expected=2))
         self.assertEqual(3, sum(event[0] == 'attack' for event in events))
 
+    def test_disappeared_ore_waits_for_late_receipt_without_another_attack_batch(self):
+        task, events, _ = self.receipt_task([[], [], [], ['红针晶簇×1']])
+        collected = cv2.imread(str(FIXTURES / 'scarletthorn-ore-collected.png'))
+        self.assertIsNotNone(collected)
+        attack = task.mining_attack
+        attacks = []
+
+        def break_ore(duration, **kwargs):
+            attack(duration, **kwargs)
+            attacks.append(duration)
+            if len(attacks) == 3:
+                task.frame = collected
+
+        task.mining_attack = break_ore
+        counter = ScarletthornReceipts()
+
+        self.assertEqual(1, Task.mine_visible_nodes(task, counter, expected=1))
+
+        self.assertEqual(1, counter.total)
+        self.assertEqual([.08] * 3, attacks)
+        last_attack = max(i for i, event in enumerate(events) if event[0] == 'attack')
+        self.assertEqual([('ocr', ()), ('wait', .5), ('ocr', ()),
+                          ('wait', .5), ('ocr', ('红针晶簇×1',))], events[last_attack + 1:])
+
+    def test_battle_during_receipt_wait_reacquires_ore_and_miner_before_next_attack(self):
+        receipt = '红针晶簇×1'
+        task, events, _ = self.receipt_task([[], [receipt, receipt], [receipt, receipt], [], [], [receipt]])
+        fights = iter([False, False, True, False, False, False])
+        task.defend_if_needed = lambda: next(fights, False)
+        task.find_and_approach_ore = lambda target: events.append(('reacquire',))
+        task.select_mining_character = lambda: events.append(('miner',))
+        task.reacquire_after_combat = lambda: events.extend([('reacquire',), ('miner',)])
+        self.assertEqual(3, Task.mine_visible_nodes(task, ScarletthornReceipts(), expected=3))
+        self.assertIn(('reacquire',), events)
+        self.assertIn(('miner',), events)
+        after_miner = events[events.index(('miner',)) + 1:]
+        self.assertTrue(any(event[0] == 'attack' for event in after_miner))
+
     def test_persistent_receipt_times_out_without_more_attacks_or_double_counting(self):
         receipt = '红针晶簇×1'
         task, events, _ = self.receipt_task([[]] + [[receipt]] * 30)
         counter = ScarletthornReceipts()
-        with self.assertRaisesRegex(RuntimeError, 'clear'):
+        with self.assertRaisesRegex(RuntimeError, '未消失'):
             Task.mine_visible_nodes(task, counter, expected=3)
         self.assertEqual(3, sum(event[0] == 'attack' for event in events))
         self.assertLessEqual(sum(event[1] for event in events if event[0] == 'wait'), 8)
@@ -121,7 +188,7 @@ class TestScarletthornRouteTask(unittest.TestCase):
                 info_set=lambda *args: None,
                 walk_to_reference=lambda point, **kwargs: visits.append(point) or point,
                 fly_to_reference=lambda point, **kwargs: visits.append(point) or point,
-                next_frame=lambda: None, mine_visible_nodes=mine,
+                next_frame=lambda: None, defend_if_needed=lambda: False, mine_visible_nodes=mine, find_and_approach_ore=lambda target, **kwargs: None, select_mining_character=lambda: None, return_to_safe_beacon=lambda: None,
                 executor=SimpleNamespace(interaction=SimpleNamespace(
                     send_key_up=lambda key: None, mouse_up=lambda key: None)),
                 log_warning=lambda text: None)
@@ -142,7 +209,7 @@ class TestScarletthornRouteTask(unittest.TestCase):
                 artifact_directory=directory, frame=cv2.imread(str(FIXTURES / 'scarletthorn-world-720.png')),
                 info_set=lambda name, value: infos.append(value),
                 walk_to_reference=lambda point, **kwargs: visits.append(point) or point,
-                next_frame=lambda: None, mine_visible_nodes=mine,
+                next_frame=lambda: None, defend_if_needed=lambda: False, mine_visible_nodes=mine, find_and_approach_ore=lambda target, **kwargs: None, select_mining_character=lambda: None, return_to_safe_beacon=lambda: None,
                 executor=SimpleNamespace(interaction=SimpleNamespace(
                     send_key_up=lambda key: releases.append(key),
                     mouse_up=lambda key: releases.append(key))), log_warning=lambda text: None)
@@ -164,7 +231,7 @@ class TestScarletthornRouteTask(unittest.TestCase):
                 artifact_directory=directory, frame=cv2.imread(str(FIXTURES / 'scarletthorn-world-720.png')),
                 info_set=lambda *args: None, walk_to_reference=lambda point, **kwargs: point,
                 fly_to_reference=lambda point, **kwargs: point,
-                next_frame=lambda: None, mine_visible_nodes=fail,
+                next_frame=lambda: None, defend_if_needed=lambda: False, mine_visible_nodes=fail, find_and_approach_ore=lambda target, **kwargs: None, select_mining_character=lambda: None, return_to_safe_beacon=lambda: None,
                 executor=SimpleNamespace(interaction=SimpleNamespace(
                     send_key_up=lambda key: releases.append(key),
                     mouse_up=lambda key: releases.append(key))), log_warning=lambda text: None)
@@ -174,17 +241,55 @@ class TestScarletthornRouteTask(unittest.TestCase):
             self.assertFalse(task._start_ready)
             self.assertEqual(9, len(releases))
 
+    def test_successful_mining_with_failed_beacon_return_does_not_publish_success(self):
+        releases, totals, returns = [], [], []
+        return_error = RuntimeError('return to beacon failed')
+
+        def mine(counter, expected):
+            counter.start_window([])
+            counter.observe([f'红针晶簇×{expected}'])
+            return counter.finish_window()
+
+        def fail_return():
+            returns.append('return')
+            raise return_error
+
+        with tempfile.TemporaryDirectory() as directory:
+            task = SimpleNamespace(_start_ready=True, _tracked_target=Point(1208, 966),
+                artifact_directory=directory,
+                frame=cv2.imread(str(FIXTURES / 'scarletthorn-world-720.png')),
+                info_set=lambda name, value: totals.append(value),
+                fly_to_reference=lambda point, **kwargs: point,
+                next_frame=lambda: None, find_and_approach_ore=lambda target, **kwargs: None,
+                select_mining_character=lambda: None, mine_visible_nodes=mine,
+                return_to_safe_beacon=fail_return,
+                in_team_and_world=lambda: False, route_anchor=lambda frame: None,
+                executor=SimpleNamespace(interaction=SimpleNamespace(
+                    send_key_up=lambda key: releases.append(key),
+                    mouse_up=lambda key: releases.append(key))),
+                log_warning=lambda message: None)
+
+            with self.assertRaisesRegex(RuntimeError, 'return to beacon failed') as caught:
+                Task.run(task)
+
+            self.assertIs(return_error, caught.exception)
+            self.assertEqual([0, 3], totals)
+            self.assertEqual(['return'], returns)
+            self.assertFalse((Path(directory) / 'result.json').exists())
+            self.assertFalse(task._start_ready)
+            self.assertEqual(9, len(releases))
+
     def test_no_receipt_stops_after_twelve_normal_and_two_heavy_attacks(self):
         attacks, keys = [], []
         frame = cv2.imread(str(FIXTURES.parents[2] / 'ok_templates/scarletthorn-nodes-close.png'))
-        task = SimpleNamespace(frame=frame, next_frame=lambda: None,
+        task = SimpleNamespace(frame=frame, next_frame=lambda: None, defend_if_needed=lambda: False,
             prepare_input=lambda: None, send_key=lambda key, **kwargs: keys.append(key),
             in_team_and_world=lambda: True, sleep=lambda duration: None,
             loot_texts=lambda: [], log_info=lambda message: None,
             mining_attack=lambda duration, **kwargs: attacks.append(duration),
             screenshot=lambda *args, **kwargs: None)
         counter = ScarletthornReceipts()
-        with self.assertRaisesRegex(RuntimeError, 'receipt'):
+        with self.assertRaisesRegex(RuntimeError, '仅确认获得'):
             Task.mine_visible_nodes(task, counter, expected=2)
         self.assertEqual([.08] * 12 + [1.4] * 2, attacks)
         self.assertEqual(0, keys.count('e'))
@@ -194,11 +299,11 @@ class TestScarletthornRouteTask(unittest.TestCase):
     def test_old_receipts_timeout_without_attacking(self):
         attacks, waits = [], []
         frame = cv2.imread(str(FIXTURES.parents[2] / 'ok_templates/scarletthorn-nodes-close.png'))
-        task = SimpleNamespace(frame=frame, next_frame=lambda: None,
+        task = SimpleNamespace(frame=frame, next_frame=lambda: None, defend_if_needed=lambda: False,
             loot_texts=lambda: ['红针晶簇'], sleep=lambda duration: waits.append(duration),
             click=lambda **kwargs: attacks.append('attack'),
             screenshot=lambda *args, **kwargs: None)
-        with self.assertRaisesRegex(RuntimeError, 'clear'):
+        with self.assertRaisesRegex(RuntimeError, '未消失'):
             Task.mine_visible_nodes(task, ScarletthornReceipts(), expected=2)
         self.assertEqual([], attacks)
         self.assertEqual([.5] * 8, waits)
@@ -214,15 +319,15 @@ class TestScarletthornRouteTask(unittest.TestCase):
 
     def test_absent_ore_stops_without_attacking_or_claiming_depletion(self):
         task = SimpleNamespace(frame=cv2.imread(str(FIXTURES / 'scarletthorn-ore-collected.png')),
-                               next_frame=lambda: None, screenshot=lambda *args, **kwargs: None)
-        with self.assertRaisesRegex(RuntimeError, 'visually confirmed'):
+                               next_frame=lambda: None, defend_if_needed=lambda: False, screenshot=lambda *args, **kwargs: None)
+        with self.assertRaisesRegex(RuntimeError, '未能确认.*矿点'):
             Task.mine_visible_nodes(task, ScarletthornReceipts(), expected=2)
 
     def test_receipt_ends_the_attack_window_and_counts_two_items_once(self):
         attacks = []
         frame = cv2.imread(str(FIXTURES.parents[2] / 'ok_templates/scarletthorn-nodes-close.png'))
         readings = iter([[], ['红针晶簇×1', '红针晶簇×1']])
-        task = SimpleNamespace(frame=frame, next_frame=lambda: None,
+        task = SimpleNamespace(frame=frame, next_frame=lambda: None, defend_if_needed=lambda: False,
             prepare_input=lambda: None, send_key=lambda *args, **kwargs: None,
             in_team_and_world=lambda: True, sleep=lambda duration: None,
             loot_texts=lambda: next(readings), log_info=lambda message: None,
@@ -274,7 +379,7 @@ class TestScarletthornRouteTask(unittest.TestCase):
                 else:
                     position[0] = Point(position[0].x, position[0].y + 10)
 
-        task = SimpleNamespace(read_position=lambda: position[0], prepare_input=lambda: None,
+        task = SimpleNamespace(defend_if_needed=lambda: False, read_position=lambda: position[0], prepare_input=lambda: None,
                                send_key=send_key, heading=lambda frame: 90, frame=None,
                                log_info=lambda message: None)
         result = Task.walk_to_reference(task, Point(0, 0), tolerance=1)

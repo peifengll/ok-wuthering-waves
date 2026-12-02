@@ -1,7 +1,7 @@
 """Conservative visible-crystal candidates for the recorded Scarletthorn coast.
 
 This is a near-range confirmation aid for pale pink crystals against the coast's
-blue rock, not a general ore detector. Empty results also mean uncertain,
+blue or sunlit gray rock, not a general ore detector. Empty results also mean uncertain,
 occluded, off-screen, or unsupported lighting; they do not prove depletion.
 """
 
@@ -42,16 +42,29 @@ def find_visible_ore(frame) -> list[Box]:
     for x, y, w, h, _ in stats[1:]:
         if not (25 <= w <= 250 and 35 <= h <= 290):
             continue
-        if cv2.countNonZero(pink[y:y + h, x:x + w]) < 250:
+        pink_count = cv2.countNonZero(pink[y:y + h, x:x + w])
+        if pink_count < 250:
             continue
         context = hsv[max(0, y - 20):min(720, y + h + 20),
                       max(0, x - 20):min(1280, x + w + 20)]
         cool_rock = ((context[:, :, 0] >= 85) & (context[:, :, 0] <= 125)
                      & (context[:, :, 2] < 170))
-        # Reject warm pink flowers and pale clothing without the recorded rock
-        # background. This intentionally rejects other environments.
-        if np.mean(cool_rock) < 0.40:
+        base = hsv[y + int(h * .65):min(720, y + h + 55),
+                   max(0, x - 8):min(1280, x + w + 8)]
+        dark_base = (base[:, :, 2] < 115) & (base[:, :, 1] < 140)
+        # The observed mineral base is dark in both lighting conditions. Distant
+        # orange tree crowns can have blue scenery behind them, but lack this base.
+        if np.mean(dark_base) < .45:
             continue
+        if np.mean(cool_rock) < 0.40:
+            # Daylight turns the coast rock gray. Gray context alone also fits
+            # pale character clothing: require dense pink facets seated in a
+            # dark mineral base, which the observed clothing/flower frames lack.
+            gray_rock = ((context[:, :, 1] < 65) & (context[:, :, 2] >= 90)
+                         & (context[:, :, 2] <= 240))
+            if (np.mean(gray_rock) < .40 or pink_count / (w * h) < .13
+                    or h < 1.8 * w):
+                continue
         candidates.append(Box(x * scale, y * scale, w * scale, h * scale,
                               name='scarletthorn_visible_candidate'))
     return candidates

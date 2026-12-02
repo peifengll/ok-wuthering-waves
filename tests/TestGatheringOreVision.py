@@ -39,12 +39,30 @@ class TestGatheringOreVision(unittest.TestCase):
     def test_real_world_map_and_collected_scenes_have_no_visible_ore(self):
         paths = [FIXTURES / name for name in (
             'scarletthorn-world-720.png', 'scarletthorn-world.png',
+            'scarletthorn-world-heading-sw.png',
             'scarletthorn-map-720.png', 'scarletthorn-map-selected.png',
             'scarletthorn-ore-collected.png', 'scarletthorn-ore-collected-toast.png',
+            'scarletthorn-daylight-character-platform.png',
+            'scarletthorn-daylight-character-wall.png',
         )]
         for path in paths:
             with self.subTest(name=path.name):
                 self.assertEqual([], find_visible_ore(self.image(path)))
+
+    def test_real_daylight_crystals_on_gray_rock_exclude_the_pink_character(self):
+        original = self.image(FIXTURES / 'scarletthorn-ore-daylight.png')
+        self.assertEqual((1080, 1920, 3), original.shape)
+        for width, height, scale in ((1920, 1080, 1), (1280, 720, 2 / 3)):
+            with self.subTest(width=width):
+                frame = original if scale == 1 else cv2.resize(
+                    original, (width, height), interpolation=cv2.INTER_CUBIC)
+                boxes = find_visible_ore(frame)
+                self.assertEqual(1, len(boxes))
+                # The real ore is at the right; the similarly pink character
+                # at the center must never become a second candidate.
+                box = boxes[0]
+                self.assertTrue(1630 * scale <= box.x + box.width / 2 <= 1760 * scale)
+                self.assertTrue(370 * scale <= box.y + box.height / 2 <= 710 * scale)
 
     def test_boxes_use_the_input_frame_coordinate_space(self):
         frame = self.image(ROOT / 'ok_templates/scarletthorn-node-visible.png')

@@ -1,131 +1,138 @@
 # Scarletthorn gathering / 红针晶簇采集
 
-Experimental one-time task: `src.task.gathering.route_task.ScarletthornTask`.
-The same file defines `Task` as its MCP entry point.
+实验性一次性任务：`src.task.gathering.route_task.ScarletthornTask`。
+同一文件中的 `Task` 供 MCP 文件入口使用；GUI 中已注册任务卡。
 
-The latest complete automatic collection run added three Scarletthorn to the
-Bag, but the Python task ended `failed` because its receipt counter saw only
-two. Collection is evidenced by the inventory increase; final acceptance is
-still incomplete while receipt counting is being repaired.
+当前版本尚未完成新的全链路验收。2026-12-02 已实测走到红针矿簇旁，
+修正局部亮晶体框的距离判定后，正在复测实际掉落。
+离线回归通过不代表已验证自动绕障、战斗恢复或一次启动完成采矿。
 
-## Starting a tracked batch
+## 启动与自动选择材料
 
-Use the Chinese game UI and a living melee character. In the Bag's Materials
-category, select 红针晶簇, then 富集区采集获得. The game selects a resource area;
-the task recognizes its map marker and verifies the title 红针晶簇富集区域 before
-using 前往. It handles the nearby-beacon confirmation when present.
+使用简体中文游戏界面，把“采矿角色”设置为存活的近战角色所在队伍位置，默认 1。
+采矿前会切换并核对当前角色位置；战后需要继续采矿时也会恢复该位置。
+默认模式每次启动都会自动打开背包，
+进入素材分类，识别红针晶簇图标，并核对右侧物品名称，再点击“富集区采集获得”。
+无需提前手动选择材料或开启地图追踪；已有其他材料的追踪也不作为红针目标直接使用。
 
-This initial implementation is limited to the recorded 荒石高地 coastal map at
-the recorded map zoom. It verifies a terrain anchor before movement. A tracked
-area outside this map or too far from its arrival beacon is rejected. It gathers
-one visible batch and reports only confirmed Scarletthorn loot receipts. It does
-not claim to exhaust a region or automatically traverse all resource areas.
+背包查找会检查当前页，必要时把素材列表归顶，再通过已识别的滚动条分段向下查找。
+物品图标只在列表网格内匹配，避免右侧放大的详情图造成误命中。
+物品名称、素材分类或来源按钮不能确认时停止，不会回退点击“使用”。
+背包中没有可识别的红针晶簇时，当前实现不能凭空创建材料条目，也不会盲选其他物品。
 
-The separate `Western camp route` option selects the recorded west-camp
-route: the western 远望营地 small beacon, the adjacent pair, then the third deposit.
-It is disabled by default. A missing tracked marker stops the default mode;
-it never silently changes routes.
-The beacon's region and type are checked before travel. This route still needs
-a fresh uninterrupted end-to-end validation; its earlier navigation attempt
-stopped on a tree rather than retrying indefinitely.
+来源打开地图后，任务核对“红针晶簇富集区域”标题和唯一的推车标记，再使用“前往”。
+支持已观察到的附近信标快速旅行确认，以及已保存免确认偏好的情况。
+多个不同推车、错误标题或无法识别的地图参照都会停止。
 
-For the recorded enrichment center near reference `(1208,966)`, the task uses
-the eastern three-deposit position near `(1224,950)` after reaching the area.
-Public Collect501 nodes `122004095`, `122004096`, and `122004097` place the
-crystals around world `(-386,-288,210)`, about 12m from the center and 3m lower.
-Their static coordinates were checked against the
-[public map node dataset](https://cdn.th.gl/wuthering-waves/nodes/AkiWorld_WP.377a441b2d8ccd6ab9b56c3ee0c0107e.raw).
-Visible crystal detection is still required before attacking these positions.
+目前只支持已记录的荒石高地沿海范围和记录时的地图缩放。
+地图参照缺失、目标超出范围或距离抵达信标过远时会拒绝继续。
+默认模式只处理当前一组可见矿点，不承诺清空整个区域或自动遍历全部富集区。
 
-## Capture and controls
+`Western camp route` 是独立的旧固定路线选项，默认关闭：
+从远望营地西侧小型信标接近记录的两簇矿，再前往第三簇。
+默认追踪失败不会悄悄切换到该路线；固定路线本身也仍需新的连续实机验收。
 
-The validated device is official cloud Wuthering Waves in Edge, using OK-script's
-WebRTC capture at 1280×720. The browser may remain minimized. Before each action
-group, the task requires advancing timestamps from the same live video source
-and restores the video element's keyboard focus without activating the desktop
-window. A nonempty cached screenshot alone does not count as a healthy stream.
+## 粗定位与近矿视觉搜索
 
-Navigation uses short movement pulses, opening the map after each pulse for a
-new player-position observation. A short W pulse exposes the camera's forward
-direction through the visible player arrow. It avoids middle-click camera reset,
-which can lock enemies. A position jump, lost anchor, two stalled observations,
-or the 40-pulse limit stops the attempt and releases held inputs.
+地图用于确认大概方向和接近目标区域，不是贴近每簇矿的唯一依据。
+已记录富集区的飞行接近在距离目标约 25px 时交给近矿视觉，距离以 1920×1080
+参考坐标计算。粗定位阶段仍可打开地图核对位置、朝向和地形参照。
 
-For airborne approaches, Space exits soaring, followed by raw left-button input
-to descend. After the T icon returns, two map positions are read one second
-apart and must drift no more than 2px in XY. This rejects lingering automatic
-forward movement; it is not a strict check that the character has landed in Z.
+近矿阶段在大世界内小范围扫视、短距离移动并重新识别可见矿簇，
+不再每走一步都按 M 打开地图。视角、移动次数和总移动量都有边界；
+看不到矿、没有接近进展或失去可信画面时停止，不无限绕行，也不把未看见当作矿已采尽。
+这仍是局部视觉接近流程，不是通用寻路或完整障碍物规划。
 
-Live input checks showed pointer recentering in the map, while a 40px horizontal
-move in the world changed heading by about 6 degrees. `align_flight_heading`
-uses bounded horizontal steps of at most 100px and does not use middle-click.
+入口使用最近一次地图位置和小地图角色朝向做短距离粗接近，必要时在扫视间换位，
+解决站在岩台上只能看到矿尖的情况。该阶段总移动输入最多 2 秒，包括朝向探测的短按。
+晶体识别框只覆盖亮色局部，不能按框的底边推断完整矿簇距离；接近门槛使用已有真实
+采矿成功近景校准，攻击仍须满足视觉确认，最终数量只取掉落回执。
 
-Mining requires visible pink crystal candidates against the recorded rock
-background. Failure to see a candidate means uncertain visibility, not proof
-that the area is depleted. Attacks are bounded; missing loot never counts as
-success. Persistent toast text is counted once per attack window, and a new
-window requires the old toast to clear. After a positive receipt, attacks pause
-until two clear observations separate the next batch. Late receipts are still
-observed during the pause. Non-overlapping receipts within a single attack
-batch can still be undercounted conservatively.
+云游戏鼠标事件同时填写相对位移与视频中心的绝对坐标。只填写 `movementX/Y`
+会使 SDK 的绝对光标通道跳到左上角，和真实鼠标释放事件交替造成视角偏移。
+位移按浏览器整数单位发送；本机已观察连续三次 `dx=100,dy=0` 的坐标均为 `(960,540)`。
 
-`mining_attack` uses `interaction.mouse_down/up`, including a 1.4s heavy-attack
-hold, with release in `finally`. It does not use `BaseWWTask.click`, which
-shortens left-button holds.
+参考中心约 `(1208,966)` 的已记录富集区附近，当前沿用东侧三簇矿的粗目标
+`(1224,950)`。公开 Collect501 节点 `122004095`、`122004096`、`122004097`
+对应世界坐标约 `(-386,-288,210)`，仅用于核对区域：
+[公开地图节点数据](https://cdn.th.gl/wuthering-waves/nodes/AkiWorld_WP.377a441b2d8ccd6ab9b56c3ee0c0107e.raw)。
+静态坐标、地图抵达和角色 XY 稳定均不能代替真实画面中的矿物确认。
 
-## Validation and remaining checks
+## 画面、输入与飞行
 
-- Three real Scarletthorn receipts were observed during segmented live mining:
-  two adjacent deposits followed by one third deposit. These were not one
-  uninterrupted run of the final task.
-- Minimized capture was validated with advancing WebRTC timestamps and two
-  map-open/map-close round trips.
-- Real full-frame fixtures cover map anchors, rotated player arrows, tracked
-  marker states, visible crystals, collected scenes, and loot text.
-- The GUI task card is registered. Its Start-button lifecycle has not yet been
-  exercised; live testing uses the project's OK-script MCP runtime.
-- The live tracked-area run reached the enrichment center automatically, then
-  stopped because no crystal was visually confirmed. A repeat approach stopped
-  at a rock/tree obstacle. Neither attempt established uninterrupted collection.
-- Later debugging at the new western deposit showed `红针晶簇×1` in run
-  `98dcadc05af54ddcb754cbf92dd3f63c`. The toast persisted across two frames and
-  counted as one receipt. The Bag in run `a33f8be976834f25b0b8ae10c3658c14`
-  showed 8 Scarletthorn, up from the previously observed 6, confirming two new
-  items during this debugging segment. Character 2 fell under enemy attacks and
-  the game switched to character 1. These observations do not attribute every
-  drop to a single input fix.
-- The latest complete offline regression run passed 96 tests. This does not
-  establish obstacle avoidance or final one-click mining success.
-- Run `390d521afe51403c971ff4b1e3c8d56c` failed at takeoff because the flight
-  tool was not selected.
-- Run `76a49a2dcf3a4457b9eb4e92ef9a4d44` failed because the old tracked cart template scored `0.843677`,
-  below `0.85`. A core-marker template was added and matched at about `0.910`;
-  the acceptance threshold remains `0.85`.
-- Run `177be454c5614917a725fe2a1df2ff0a` completed automatic teleport, the new
-  mouse-based heading alignment, soaring, Space plus raw-left-button descent,
-  the XY-stability check, ground approach, and collection at the eastern three
-  deposits. The Bag increased from 8 in `a33f8be976834f25b0b8ae10c3658c14` to
-  11 in `f635140e0cbe43b1b9db666375ae330b`, evidencing three newly collected
-  Scarletthorn through this complete automatic flow. The Python task still
-  ended `failed`: the peak simultaneous receipt count was 2 against an expected
-  3. The attack-batch window fix now has offline coverage for separated 2+1
-  receipts and persistent toasts; a fresh three-deposit repeat has not passed
-  acceptance after that fix.
-- A subsequent production-controls validation at the southern public-map
-  pair (`ff43277887fe4d3ba3a981d398c3fb3a`) reached the target within 3 map
-  pixels but rejected the world view because Scarletthorn was not visually
-  confirmed. It issued no mining attacks there. Static resource coordinates
-  are not sufficient evidence of the live mineral type or visibility.
+本机使用官方云鸣潮、Edge 和 OK-script 的 WebRTC 采集。
+1280×720 与 1920×1080 均有真实截图和采集记录；浏览器可以保持最小化。
+每组输入前要求同一视频源的时间戳持续前进，并通过 DOM 恢复视频键盘焦点，
+不激活桌面前台窗口。非空缓存截图不能单独证明画面仍在更新。
 
-Attempt artifacts are written to the MCP run directory, or a new
-`logs/gathering/<attempt>` directory for GUI execution. `result.json` is written
-only after the required loot has been confirmed.
+粗定位中的短 W 脉冲用于读取角色箭头朝向，避免可能锁敌的中键复位。
+位置跳变、参照丢失、连续无进展和次数上限都会停止尝试；异常路径释放持有输入。
 
-Local full screenshots include account overlays. Review and redact personal
-information before publishing these fixtures or original template sources.
-Two public full-frame fixtures have account-watermark redaction outside feature ROIs; unmodified originals are retained in ignored `logs/private-template-originals/`.
+短飞越障退出时先按 Space 从翱翔切换为普通滑翔，再用短左键下落攻击。
+直接在翱翔状态按左键是加速，不能作为收翼或落地证据。
+T 装备图标恢复后，还会间隔一秒读取两次地图位置，要求 XY 漂移不超过 2px。
+该检查用于拒绝持续自动前移，不能严格证明角色已在 Z 方向落地。
 
-The game's mining-resource tracking was added in the
-[official 2.6 release notes](https://www.taptap.cn/moment/709842830398328281).
-The initial fixed route was cross-checked against
-[GamerSky's Scarletthorn collection guide](https://www.gamersky.com/handbook/202406/1763052.shtml).
+## 可见矿簇、攻击与回执
+
+`ore_vision.find_visible_ore` 只返回近距离可见红针晶簇的候选框，不是通用矿物检测器。
+保留粉红晶体的颜色和几何筛选；除原有蓝岩背景外，白天可接受灰岩背景，
+但必须同时看到足够明显的暗色矿物基座和狭长晶簇特征。
+不能仅因出现浅粉颜色或灰色背景就确认矿物。
+
+真实回归保留原有三张近矿正例，并增加白天灰岩上的红针正例。
+负例覆盖当前角色的浅黄粉衣物、远景橙粉树冠、粉红花草、地图和采后岩壁；
+新白天图中的角色也不能成为第二个矿簇候选。
+HUD、画面边缘和下方效果区域仍会被排除；遮挡、距离或其他光照可能返回空结果，
+此时应调整视角重新确认，而不是证明该区域已经没有矿。
+
+只有视觉确认矿簇后才允许采矿攻击。普通攻击分组和 1.4 秒重击都受总预算约束，
+`mining_attack` 使用原始 `interaction.mouse_down/up` 并在 `finally` 释放，
+避开会缩短左键按住时间的 `BaseWWTask.click`。
+
+每组攻击后读取红针晶簇掉落回执；出现新增回执就暂停攻击，继续观察迟来的同批提示。
+下一计数窗口需要旧提示连续清空，持续相同的提示不能重复累计。
+达到本次目标数量才判定采集完成，缺少掉落证据不会当作成功。
+背包物品数量与 OCR 回执仍需实机交叉核验，不能把离线计数回归等同最终采集验收。
+
+遇敌处理已接入 `combat_guard.defend`，在地面移动、扫视、接近、攻击及等待掉落之间
+主动调用已注册 `AutoCombatTask` 的角色战斗动作。一次性任务占用调度期间，
+单独开启自动战斗触发任务不能并发插入保护；采矿使用同步调用，不另开输入线程。
+防御最多 20 轮角色动作，并在动作边界检查 60 秒上限，不会强行中断尚未结束的技能。
+检测异常、死亡提示、无法锁定仍有血条的敌人或达到上限时停止；取消正常传播。
+临时自动选敌设置只保存在内存，结束后恢复原战斗配置并释放输入。
+战后重新识别矿簇，必要时复核地图位置；等待掉落期间发生战斗也会使旧矿框失效。
+这些边界已有离线回归，当前仍不能宣称新组合已通过遇敌清场及继续采矿的实机验收。
+
+记录范围内的任务结束时尝试回到信标，失败重试入口也会先处理遗留的背包或地图。
+正常完成必须先确认返程再写 `result.json`；返程失败不会发布成功结果。
+用户主动停止只释放输入，不再自动开图或返程。
+调试停止时应完成收尾，避免暂停执行器后把角色留在大世界。
+
+## 验证状态与产物
+
+旧版一次自动流程中，背包红针数量由 8 增至 11，证明该次实际采到了三份；
+任务当时只同时读到两条掉落提示，最终状态仍为失败。
+后续计数窗口修复已有“2 条提示 → 清空 → 1 条提示”和持续旧提示的离线回归。
+这些历史采集证据不代表当前背包选择、粗定位、近矿视觉和遇敌处理的新组合已经通过验收。
+
+正式注册实例的 `StartController.start` 调度入口已在本机实际启动任务，
+不再只有文件式 MCP 入口记录。当前仍需新的连续实机验证；走到矿旁和正在进行的
+复测不能写成全链路成功。
+
+当前采集、视觉、追踪、背包流程、战斗保护及自动战斗相关离线回归共 160 项通过。
+
+离线真实帧回归覆盖背包图标、滚动条、地图参照、角色箭头、追踪标记、可见矿簇和负例。
+这类回归检验识别与控制分支，不证明真实环境中的绕障、矿点刷新或战斗安全。
+
+MCP 尝试产物写入对应运行目录；GUI 尝试写入新的 `logs/gathering/<attempt>`。
+`result.json` 只在要求的掉落数量得到确认后写入，失败截图和日志用于区分定位、可见性和回执问题。
+`visual-search.json` 和 `visual-NN.png` 记录近矿识别与移动；返程前保存
+`scarletthorn-failure-before-recovery` 截图，避免收尾后的地图覆盖真正失败现场。
+
+本地完整截图可能带有账号叠加信息，发布前需要检查并脱敏。
+两张公开完整帧 fixture 已在特征 ROI 之外遮盖账号水印；未修改原图保留在被忽略的
+`logs/private-template-originals/`。
+
+矿物资源追踪功能可参阅[官方 2.6 更新说明](https://www.taptap.cn/moment/709842830398328281)；
+初始固定路线曾与[游民星空红针晶簇采集攻略](https://www.gamersky.com/handbook/202406/1763052.shtml)交叉核对。

@@ -2411,6 +2411,30 @@
       "file_name": "scarletthorn-in-flight.png",
       "width": 1280,
       "height": 720
+    },
+    {
+      "id": 317,
+      "file_name": "scarletthorn-inventory-materials.png",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": 318,
+      "file_name": "scarletthorn-inventory-selected.png",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": 319,
+      "file_name": "scarletthorn-inventory-weapons.png",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": 320,
+      "file_name": "scarletthorn-map-tracking-selected-1080.png",
+      "width": 1920,
+      "height": 1080
     }
   ],
   "annotations": [
@@ -6929,6 +6953,58 @@
       ],
       "area": 460.0,
       "iscrowd": 0
+    },
+    {
+      "id": 485,
+      "image_id": 317,
+      "category_id": 323,
+      "bbox": [
+        144.0,
+        410.0,
+        41.0,
+        78.0
+      ],
+      "area": 3198.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 486,
+      "image_id": 318,
+      "category_id": 324,
+      "bbox": [
+        31.0,
+        474.0,
+        38.0,
+        28.0
+      ],
+      "area": 1064.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 487,
+      "image_id": 319,
+      "category_id": 325,
+      "bbox": [
+        31.0,
+        474.0,
+        38.0,
+        28.0
+      ],
+      "area": 1064.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 488,
+      "image_id": 320,
+      "category_id": 326,
+      "bbox": [
+        923.0,
+        508.0,
+        72.0,
+        62.0
+      ],
+      "area": 4464.0,
+      "iscrowd": 0
     }
   ],
   "categories": [
@@ -8530,6 +8606,26 @@
     {
       "id": 322,
       "name": "scarletthorn_map_tracking_core",
+      "supercategory": ""
+    },
+    {
+      "id": 323,
+      "name": "scarletthorn_bag_item",
+      "supercategory": ""
+    },
+    {
+      "id": 324,
+      "name": "scarletthorn_materials_tab",
+      "supercategory": ""
+    },
+    {
+      "id": 325,
+      "name": "scarletthorn_materials_tab_unselected",
+      "supercategory": ""
+    },
+    {
+      "id": 326,
+      "name": "scarletthorn_map_tracking_selected_1080",
       "supercategory": ""
     }
   ]

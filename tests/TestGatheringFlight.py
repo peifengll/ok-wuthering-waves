@@ -40,7 +40,7 @@ class TestGatheringFlight(unittest.TestCase):
                                send_key=key, wait_feature=wait_feature, mining_attack=lambda *args, **kwargs: click(),
                                screenshot=lambda *args, **kwargs: None, frame=None,
                                verify_stationary_after_flight=stationary,
-                               next_frame=lambda: None,
+                               next_frame=lambda: None, defend_if_needed=lambda: False,
                                sleep=lambda duration: None, wait_until=wait_until), state
 
     def test_restored_tool_during_moving_boost_does_not_finish_flight(self):
@@ -52,7 +52,7 @@ class TestGatheringFlight(unittest.TestCase):
 
     def test_missing_wings_sends_no_takeoff_or_attack(self):
         task, state = self.task(equipped=False)
-        with self.assertRaisesRegex(RuntimeError, 'equipped'):
+        with self.assertRaisesRegex(RuntimeError, '未装备'):
             Task.flight_hop(task, .5)
         self.assertEqual([], state['events'])
 
@@ -69,15 +69,21 @@ class TestGatheringFlight(unittest.TestCase):
         self.assertEqual('ground', state['phase'])
 
     def test_tool_icon_does_not_allow_forward_drift_after_flight(self):
-        positions = iter([Point(100, 100), Point(112, 100)])
-        task = SimpleNamespace(read_position=lambda: next(positions), sleep=lambda _: None,
+        positions = iter([Point(100, 100), Point(112, 100), Point(124, 100), Point(136, 100)])
+        task = SimpleNamespace(defend_if_needed=lambda: False, read_position=lambda: next(positions), sleep=lambda _: None,
             screenshot=lambda *args, **kwargs: None, frame=None)
-        with self.assertRaisesRegex(RuntimeError, 'has not stopped'):
+        with self.assertRaisesRegex(RuntimeError, '飞行尚未停止'):
             Task.verify_stationary_after_flight(task)
+
+    def test_brief_landing_drift_can_settle_before_a_bounded_recheck(self):
+        positions = iter([Point(100, 100), Point(102.5, 100), Point(102.8, 100)])
+        task = SimpleNamespace(read_position=lambda: next(positions), sleep=lambda _: None,
+                               log_info=lambda _: None)
+        self.assertEqual(Point(102.8, 100), Task.verify_stationary_after_flight(task))
 
     def test_settled_flight_allows_small_map_arrow_measurement_noise(self):
         positions = iter([Point(100, 100), Point(100.5, 101)])
-        task = SimpleNamespace(read_position=lambda: next(positions), sleep=lambda _: None)
+        task = SimpleNamespace(defend_if_needed=lambda: False, read_position=lambda: next(positions), sleep=lambda _: None)
         self.assertEqual(Point(100.5, 101), Task.verify_stationary_after_flight(task))
 
     def test_camera_turns_with_small_deltas_and_resets_cursor_only_on_map(self):
@@ -93,7 +99,7 @@ class TestGatheringFlight(unittest.TestCase):
             state['heading'] = (state['heading'] + delta * .15) % 360
             state['x'] = x
         task = SimpleNamespace(frame=np.zeros((720, 1280, 3), dtype=np.uint8),
-            read_position=read_position, prepare_input=lambda: None,
+            read_position=read_position, defend_if_needed=lambda: False, prepare_input=lambda: None,
             send_key=lambda *args, **kwargs: None, heading=lambda _: state['heading'],
             sleep=lambda _: None, executor=SimpleNamespace(interaction=SimpleNamespace(move=move)))
         Task.align_flight_heading(task, Point(10, 0))

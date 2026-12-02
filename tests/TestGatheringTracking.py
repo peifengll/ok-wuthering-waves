@@ -27,7 +27,8 @@ class FakeTrackingTask:
 
     def find_one(self, name, **kwargs):
         assert name in ('scarletthorn_map_tracking', 'scarletthorn_map_tracking_selected',
-                        'scarletthorn_map_tracking_core')
+                        'scarletthorn_map_tracking_core',
+                        'scarletthorn_map_tracking_selected_1080')
         assert kwargs['frame'].shape == (720, 1280, 3)
         assert kwargs['threshold'] == .85
         return self.cart
@@ -83,6 +84,47 @@ class FakeTrackingTask:
 
 
 class TestGatheringTracking(unittest.TestCase):
+    def test_native_1080_selected_marker_matches_an_independent_real_capture(self):
+        task = FeatureTask()
+        path = Path(__file__).resolve().parent / 'images/gathering/scarletthorn-map-tracking-selected-1080.png'
+        task.frame = cv2.imread(str(path))
+        self.assertIsNotNone(task.frame)
+        self.assertEqual((1080, 1920, 3), task.frame.shape)
+        marker = import_module('src.task.gathering.route_task').find_tracking_marker(task)
+        self.assertIsNotNone(marker)
+        self.assertGreaterEqual(marker.confidence, .85)
+        self.assertAlmostEqual(959, marker.x + marker.width / 2, delta=2)
+        self.assertAlmostEqual(539, marker.y + marker.height / 2, delta=2)
+
+    def test_legacy_selected_capture_still_matches_at_720_and_1080(self):
+        root = Path(__file__).resolve().parents[1]
+        original = cv2.imread(str(root / 'ok_templates/scarletthorn-map-tracking-selected.png'))
+        self.assertIsNotNone(original)
+        task = FeatureTask()
+        for scale in (1, 1.5):
+            with self.subTest(scale=scale):
+                task.frame = original if scale == 1 else cv2.resize(
+                    original, (1920, 1080), interpolation=cv2.INTER_CUBIC)
+                marker = import_module('src.task.gathering.route_task').find_tracking_marker(task)
+                self.assertIsNotNone(marker)
+                self.assertGreaterEqual(marker.confidence, .85)
+                self.assertAlmostEqual(960, marker.x + marker.width / 2, delta=3)
+                self.assertAlmostEqual(540, marker.y + marker.height / 2, delta=3)
+
+    def test_two_native_1080_selected_markers_are_rejected(self):
+        task = FeatureTask()
+        path = Path(__file__).resolve().parent / 'images/gathering/scarletthorn-map-tracking-selected-1080.png'
+        original = cv2.imread(str(path))
+        self.assertIsNotNone(original)
+        task.frame = original.copy()
+        # Duplicate real icon pixels in memory; do not export an invented asset.
+        task.frame[700:762, 1100:1172] = original[508:570, 923:995]
+        matches = task.find_feature('scarletthorn_map_tracking_selected_1080', threshold=.85,
+                                    frame=task.frame, box=Box(96, 108, 1728, 918))
+        self.assertGreaterEqual(len(matches), 2)
+        with self.assertRaisesRegex(RuntimeError, '多个.*标记'):
+            import_module('src.task.gathering.route_task').find_tracking_marker(task)
+
     def test_two_real_matches_of_the_same_cart_template_are_rejected(self):
         root = Path(__file__).resolve().parents[1]
         original = cv2.imread(str(root / 'ok_templates/scarletthorn-map-tracking.png'))
@@ -94,7 +136,7 @@ class TestGatheringTracking(unittest.TestCase):
         matches = task.find_feature('scarletthorn_map_tracking', threshold=.85,
                                     frame=task.frame, box=Box(64, 72, 1152, 612))
         self.assertGreaterEqual(len(matches), 2)
-        with self.assertRaisesRegex(RuntimeError, 'Multiple'):
+        with self.assertRaisesRegex(RuntimeError, '多个.*富集区标记'):
             import_module('src.task.gathering.route_task').find_tracking_marker(task)
 
     def test_changed_tracking_circle_keeps_the_original_cart_center(self):
@@ -135,14 +177,26 @@ class TestGatheringTracking(unittest.TestCase):
         self.assertAlmostEqual(863.25, marker.x + marker.width / 2, delta=1)
         self.assertAlmostEqual(624, marker.y + marker.height / 2, delta=1)
 
-    def test_missing_tracking_marker_never_silently_teleports_to_western_route(self):
+    def test_missing_tracking_marker_tries_automatic_tracking_without_western_fallback(self):
         from src.task.gathering.route_task import Task
         task = FakeTrackingTask(cart=False)
         task.config = {'Western camp route': False}
         task.select_start_beacon = lambda: task.events.append('west')
-        with self.assertRaisesRegex(RuntimeError, 'tracking marker'):
+        task.open_scarletthorn_tracking_from_bag = lambda: task.events.append('auto-bag')
+        with self.assertRaisesRegex(RuntimeError, '富集区标记'):
             Task.choose_destination(task)
-        self.assertEqual([], task.events)
+        self.assertEqual(['auto-bag'], task.events)
+
+    def test_default_route_selects_its_material_even_if_another_resource_was_tracked(self):
+        from src.task.gathering.route_task import Task
+        task = FakeTrackingTask(title='植珀富集区域')
+        task.config = {'Western camp route': False}
+        def select_own_material():
+            task.events.append('auto-bag')
+            task.title = '红针晶簇富集区域'
+        task.open_scarletthorn_tracking_from_bag = select_own_material
+        self.assertEqual(Point(1040, 730), Task.choose_destination(task))
+        self.assertEqual('auto-bag', task.events[0])
 
     def test_repeat_travel_handles_the_second_closer_location_confirmation(self):
         task = FakeTrackingTask(closer=True)
@@ -196,7 +250,7 @@ class TestGatheringTracking(unittest.TestCase):
         task.find_one = lambda name, **kwargs: (task.cart if name == 'scarletthorn_map_tracking'
                                                else Box(1200 / 1.5, 500 / 1.5,
                                                         40 / 1.5, 40 / 1.5, .95))
-        with self.assertRaisesRegex(RuntimeError, 'Multiple'):
+        with self.assertRaisesRegex(RuntimeError, '多个.*富集区标记'):
             self.select(task)
         self.assertEqual([], self.clicks(task))
 
