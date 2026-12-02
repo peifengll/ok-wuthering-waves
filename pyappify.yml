@@ -1,24 +1,17 @@
-name: "ok-ww"
-uac: true
-icon: "icons/icon.png"
-website: "http://ok-script.com/ok-ww"
+name: "shisui"
+uac: false
+icon: "icons/shisui.png"
+website: "https://github.com/peifengll/ok-wuthering-waves"
+update_method: "MANUAL_UPDATE"
 keep_releases: 30
 
 profiles:
-  - name: "China"
-    git_url: "https://cnb.cool/ok-oldking/ok-ww-update2.git"
-    admin: true
-    main_script: "main.py"
+  - name: "Personal"
+    git_url: "https://github.com/peifengll/ok-wuthering-waves.git"
+    admin: false
+    main_script: "native/shisui-runtime.exe"
     requires_python: "3.12"
     requirements: "requirements.txt"
-    use_pythonw: true
     pip_args: "--no-deps"
-    show_add_defender: true
+    show_add_defender: false
     # PYTHONPATH: "your/default/path" # Optional, will be "" if missing
-
-  - name: "Global"
-    git_url: "https://github.com/ok-oldking/ok-ww-update.git"
-    main_script: "main.py"
-    requirements: "requirements.txt"
-
-

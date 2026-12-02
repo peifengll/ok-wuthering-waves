@@ -3,7 +3,9 @@ import re
 from pathlib import Path
 
 from ok import Box, ConfigOption, Icon
-from ok.util.GlobalConfig import create_basic_options
+from ok.util.GlobalConfig import (
+    CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT, create_basic_options,
+)
 from src.game_launcher import get_game_launch_arguments
 from src.task.process_feature import process_feature
 from src.task.task_icons import task_icon
@@ -126,6 +128,9 @@ def blur_area(width, height):
 
 
 basic_config_option = create_basic_options(enable_blur=True)
+# The personal launcher owns its shortcuts, including the named runtime entry.
+basic_config_option.default_config[CREATE_DESKTOP_SHORTCUT] = False
+basic_config_option.default_config[CREATE_START_MENU_SHORTCUT] = False
 
 key_config_option = ConfigOption('Game Hotkey', {
     'Echo Key': 'q',
@@ -175,9 +180,9 @@ config = {
         'group:Echo Management': {'light': '#8C651A', 'dark': '#E8C27C'},
         'group:Multi-account': {'light': '#7650A5', 'dark': '#C2A3EA'},
     },
-    'config_folder': 'configs',
+    'config_folder': 'configs/shisui',
     'blur_area': blur_area,
-    'gui_icon': 'icons/icon.png',
+    'gui_icon': 'icons/shisui.png',
     'global_configs': [basic_config_option, key_config_option, char_config_option, monthly_card_config_option],
     'ocr': {
         'lib': 'onnxocr',
@@ -253,17 +258,19 @@ config = {
     },
     'links': {
         'default': {
-            'github': 'https://github.com/ok-oldking/ok-wuthering-waves',
-            'discord': 'https://discord.gg/vVyCatEBgA',
-            'faq': 'https://ok-script.com/ok-ww/'
+            'github': 'https://github.com/peifengll/ok-wuthering-waves',
+            'faq': 'https://github.com/peifengll/ok-wuthering-waves/tree/HEAD/docs',
         },
         'zh_CN': {
-            'github': 'https://github.com/ok-oldking/ok-wuthering-waves',
-            'discord': 'https://discord.gg/vVyCatEBgA',
-            'faq': 'https://ok-script.com/ok-ww',
+            'github': 'https://github.com/peifengll/ok-wuthering-waves',
+            'faq': 'https://github.com/peifengll/ok-wuthering-waves/tree/HEAD/docs',
         },
     },
     'about': """
+    <p><strong>鸣潮拾穗（shisui）是 peifengll 维护的个人自用分支，并非原项目官方版本。</strong></p>
+    <p>基于 <a href="https://github.com/ok-oldking/ok-wuthering-waves">ok-oldking/ok-wuthering-waves</a>
+    修改，保留原作者及贡献者署名。本分支的问题请在
+    <a href="https://github.com/peifengll/ok-wuthering-waves">拾穗仓库</a>反馈。</p>
     <p style="color:red;">
     <strong>本软件是免费开源的。</strong> 如果你被收费，请立即退款。
     </p>
@@ -275,13 +282,15 @@ config = {
     </p>
 """,
     'screenshots_folder': "screenshots",
-    'gui_title': 'OK-WW',  # Optional
+    'gui_title': '鸣潮拾穗',
+    'app_id': 'shisui',
     'game_name': 'Wuthering Waves',
     # 'coco_feature_folder': get_path(__file__, 'assets/coco_feature'),  # required if using feature detection
-    'log_file': 'logs/ok-ww.log',  # Optional, auto rotating every day
-    'error_log_file': 'logs/ok-ww_error.log',
-    'launcher_log_file': 'logs/launcher.log',
-    'launcher_error_log_file': 'logs/launcher_error.log',
+    # ok-script 3.0.15 still writes its own logs/ok-script.log relative to cwd.
+    'log_file': 'logs/shisui.log',
+    'error_log_file': 'logs/shisui-error.log',
+    'launcher_log_file': 'logs/shisui-launcher.log',
+    'launcher_error_log_file': 'logs/shisui-launcher-error.log',
     'version': version,
     'onetime_tasks': [  # tasks to execute
         ["src.task.DailyTask", "DailyTask"],
@@ -309,10 +318,5 @@ config = {
         ["src.task.FastTravelTask", "FastTravelTask"],
         ["src.task.MouseResetTask", "MouseResetTask"],
     ], 'scene': ["src.scene.WWScene", "WWScene"],
-    'update_pyappify': {
-        'to_version': '1.2.3',
-        'zip_url': 'https://github.com/ok-oldking/ok-wuthering-waves/releases/download/v3.5.30/ok-ww-win32.zip',
-        'sha256': '447207edbfb6944beb994347048e155df99775eb18c87dcae54dda125071c94a',
-    }
 
 }

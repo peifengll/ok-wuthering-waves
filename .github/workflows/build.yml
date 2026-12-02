@@ -23,6 +23,9 @@ env:
 jobs:
   validate:
     name: 1 · Validate
+    # This inherited workflow publishes and mirrors upstream releases.
+    # The personal fork builds locally instead of running that release pipeline.
+    if: github.repository == 'ok-oldking/ok-wuthering-waves'
     runs-on: windows-latest
 
     steps:

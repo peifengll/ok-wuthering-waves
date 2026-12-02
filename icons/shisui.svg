@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="56" fill="#153e38"/>
+  <path d="M128 212V59" stroke="#f3d28a" stroke-width="11" stroke-linecap="round"/>
+  <path d="M128 91C102 91 87 74 88 49C112 49 128 66 128 91Z
+           M128 125C100 125 79 107 79 81C106 83 128 100 128 125Z
+           M128 159C99 159 77 142 77 115C106 118 128 135 128 159Z
+           M128 91C154 91 169 74 168 49C144 49 128 66 128 91Z
+           M128 125C156 125 177 107 177 81C150 83 128 100 128 125Z"
+        fill="#f3d28a"/>
+  <path d="M161 130L189 155L179 200L145 184Z" fill="#e99288"/>
+  <path d="M161 130L160 174L145 184Z" fill="#ffc4ab"/>
+  <path d="M160 174L189 155L179 200Z" fill="#c66068"/>
+</svg>
