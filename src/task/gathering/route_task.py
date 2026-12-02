@@ -409,13 +409,39 @@ class ScarletthornTask(BaseWWTask):
                 y = _BAG_SCROLL_TOP + self._inventory_thumb_fraction * travel
                 if abs(thumb.y - y) > 5:
                     self.drag_inventory_thumb(thumb, y + thumb.height / 2)
+                # Cloud list pixels can lag the completed drag by over 2s.
+                # Prefer a verified cached-page hit before resetting the list.
+                for poll in range(16):
+                    self.next_frame()
+                    if self.inventory_header() != '素材':
+                        raise RuntimeError('等待缓存素材页时背包分类发生变化，已停止。')
                     items = self.inventory_features(('scarletthorn_bag_item',), _BAG_GRID)
+                    if items:
+                        break
+                    if poll < 15:
+                        self.sleep(.2)
         if not items:
             thumb = inventory_scroll_thumb(self.frame)
             if thumb and thumb.y > _BAG_SCROLL_TOP + 5:
-                self.drag_inventory_thumb(thumb, _BAG_SCROLL_TOP + thumb.height / 2)
-                reset_thumb = inventory_scroll_thumb(self.frame)
-                if reset_thumb is None or reset_thumb.y > _BAG_SCROLL_TOP + 8:
+                for _ in range(4):
+                    old_top = thumb.y
+                    self.drag_inventory_thumb(thumb, _BAG_SCROLL_TOP + thumb.height / 2)
+                    reset_thumb = None
+                    for poll in range(16):
+                        self.next_frame()
+                        if self.inventory_header() != '素材':
+                            raise RuntimeError('素材列表回顶时背包分类发生变化，已停止。')
+                        reset_thumb = inventory_scroll_thumb(self.frame)
+                        if reset_thumb is not None and reset_thumb.y <= _BAG_SCROLL_TOP + 8:
+                            break
+                        if poll < 15:
+                            self.sleep(.2)
+                    if reset_thumb is None or reset_thumb.y >= old_top - 2:
+                        raise RuntimeError('素材列表未能回到开头，未观察到可靠回顶进展，已停止。')
+                    thumb = reset_thumb
+                    if thumb.y <= _BAG_SCROLL_TOP + 8:
+                        break
+                else:
                     raise RuntimeError('素材列表未能回到开头，已停止，避免漏查物品。')
         for page in range(64):
             self.info_set('当前步骤', f'在背包素材中寻找红针晶簇（第 {page + 1} 页）')

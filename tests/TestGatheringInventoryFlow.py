@@ -392,6 +392,60 @@ class TestGatheringInventoryFlow(unittest.TestCase):
         self.assertEqual(6, len(moves))
         self.assertAlmostEqual((138 + task.thumb_height / 2) / 1.5, moves[-1][2])
 
+    def test_cached_jump_waits_for_delayed_item_without_resetting_to_top(self):
+        task = InventoryTask(state='materials', item_page=2)
+        task._inventory_thumb_fraction = (300 - 138) / (905 - 138 - task.thumb_height)
+        drag, find = task.drag_inventory_thumb, task.find_feature
+        ready = [None]
+        def cached_drag(thumb, target):
+            self.assertGreater(target, 250, 'Cached hit must not fall back to a top reset.')
+            drag(thumb, target)
+            ready[0] = task.elapsed + 2.15
+        def delayed_find(name, **kwargs):
+            if ready[0] is not None and task.elapsed >= ready[0]:
+                task.page = 2
+            return find(name, **kwargs)
+        task.drag_inventory_thumb, task.find_feature = cached_drag, delayed_find
+
+        with patch.object(route_task, 'inventory_scroll_thumb', side_effect=task.thumb):
+            self.assertEqual(11, task.open_scarletthorn_tracking_from_bag(open_tracking=False))
+
+        self.assertEqual(1, sum(e[0] == 'down' for e in task.interaction.events))
+        self.assertEqual(['item'], self.clicks(task))
+        self.assertGreaterEqual(task.elapsed, 3.15)
+
+    def test_partial_top_reset_at_181_is_rechecked_then_dragged_to_top(self):
+        task = InventoryTask(state='materials', item_page=0)
+        task.page, task.thumb_top = 4, 400
+        drag = task.drag_inventory_thumb
+        calls = []
+        def partial_reset(thumb, target):
+            calls.append(thumb.y)
+            drag(thumb, target)
+            if len(calls) == 1:
+                task.thumb_top, task.page = 181, 3
+        task.drag_inventory_thumb = partial_reset
+
+        with patch.object(route_task, 'inventory_scroll_thumb', side_effect=task.thumb):
+            self.assertEqual(11, task.open_scarletthorn_tracking_from_bag(open_tracking=False))
+
+        self.assertEqual([400, 181], calls)
+        self.assertEqual(['item'], self.clicks(task))
+
+    def test_reset_with_no_observed_progress_stops_without_repeated_drags(self):
+        task = InventoryTask(state='materials', item_page=0)
+        task.page, task.thumb_top = 4, 400
+        task.interaction.stuck = True
+
+        with patch.object(route_task, 'inventory_scroll_thumb', side_effect=task.thumb):
+            with self.assertRaisesRegex(RuntimeError, '回到开头'):
+                task.open_scarletthorn_tracking_from_bag(open_tracking=False)
+
+        self.assertEqual(1, sum(e[0] == 'down' for e in task.interaction.events))
+        self.assertGreaterEqual(task.elapsed, 3)
+        self.assertLessEqual(task.elapsed, 4.01)
+        self.assertEqual([], self.clicks(task))
+
     def test_missing_item_stops_at_the_page_limit_without_other_item_clicks(self):
         task = InventoryTask(item_page=None)
         # A short handle reaches neither the bottom nor the item within 64 pages.
