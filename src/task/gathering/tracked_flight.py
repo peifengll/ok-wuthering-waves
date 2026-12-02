@@ -338,7 +338,11 @@ def approach_distant_tracker(task) -> bool:
             try:
                 _, before = _hud_pair(task, deadline)
             except MinimapTrackingError as error:
-                raise RuntimeError('起飞前未能稳定复核HUD矿车，已停止。') from error
+                if error.__cause__ is not None:
+                    raise  # A capture or template failure also affects ground navigation.
+                # No takeoff is pending here. The ground search can reacquire the
+                # marker or inspect the visible terrain when the cart is covered.
+                return flew
             if before.vector.distance <= 20:
                 return flew
             bearing_change = (before.vector.bearing - sample.vector.bearing + 180) % 360 - 180

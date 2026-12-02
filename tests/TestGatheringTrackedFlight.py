@@ -116,6 +116,16 @@ class TestGatheringTrackedFlight(unittest.TestCase):
         from src.task.gathering.minimap_tracking import TrackingObservation
         return TrackingObservation((128., 124.), (128. + distance, 124.), 0., .99)
 
+    def test_lost_cart_after_landing_skips_second_flight_and_returns_to_ground_search(self):
+        from src.task.gathering.minimap_tracking import MinimapTrackingError
+        task = FlightTask()
+        views = [self.hud(d) for d in (50, 50, 50, 50, 32, 32)]
+        views.append(MinimapTrackingError('矿车暂时被遮挡'))
+        with patch('src.task.gathering.minimap_tracking.read_minimap_tracking', side_effect=views):
+            self.assertTrue(module().approach_distant_tracker(task))
+        self.assertEqual(1, sum(e[:2] == ('key', 't') for e in task.events))
+        self.assertFalse(task._flight_in_progress)
+
     def test_normal_hud_flight_uses_no_large_map_before_or_after_landing(self):
         task = FlightTask()
         views = [self.hud(d) for d in (40, 40, 40, 40, 18, 18)]
