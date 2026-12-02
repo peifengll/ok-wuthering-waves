@@ -15,6 +15,31 @@ from src.task.gathering.ore_vision import find_visible_ore
 
 
 class TestGatheringVisualSearch(unittest.TestCase):
+    def test_inventory_gain_requires_actual_material_increase(self):
+        self.assertEqual(3, route_task.inventory_gain(13, 16, 3))
+        for after in (13, 15, 12):
+            with self.assertRaisesRegex(RuntimeError, '库存'):
+                route_task.inventory_gain(13, after, 3)
+
+    def test_remaining_nodes_are_reacquired_after_each_partial_batch(self):
+        from src.task.gathering.receipts import ScarletthornReceipts
+        counter, events = ScarletthornReceipts(), []
+        def mine(counter, expected):
+            events.append(('mine', expected))
+            counter.start_window([])
+            counter.observe(['红针晶簇×1'])
+            return counter.finish_window()
+        task = SimpleNamespace(mine_visible_nodes=mine, info_set=lambda *args: None,
+            select_mining_character=lambda: None,
+            find_and_approach_ore=lambda target, **kwargs: events.append(('search',)))
+        Task.gather_visible_region(task, counter, 3, Point(10, 10))
+        self.assertEqual(3, counter.total)
+        self.assertEqual([('mine', 3), ('search',), ('mine', 2), ('search',), ('mine', 1)], events)
+
+    def test_current_mining_character_does_not_receive_an_extra_switch_key(self):
+        task = SimpleNamespace(config={'采矿角色': 1}, in_team=lambda: (True, 0, 3))
+        Task.select_mining_character(task)
+
     def test_successful_mining_near_frames_accept_partial_bright_crystal_boxes(self):
         root = Path(__file__).resolve().parents[1]
         for name in ('scarletthorn-node-visible.png', 'scarletthorn-nodes-close.png',
@@ -47,6 +72,7 @@ class TestGatheringVisualSearch(unittest.TestCase):
         task = SimpleNamespace(
             frame=np.zeros((720, 1280, 3), np.uint8),
             next_frame=lambda: None, prepare_input=lambda: None,
+            leave_wall_if_climbing=lambda: False,
             sleep=lambda _: None,
             info_set=lambda *args: None, screenshot=lambda *args, **kwargs: None,
             defend_if_needed=lambda: events.append(('combat',)),
@@ -56,9 +82,9 @@ class TestGatheringVisualSearch(unittest.TestCase):
         return task, events
 
     def test_nearby_flight_arrival_returns_without_precise_map_walking(self):
-        task = SimpleNamespace(read_position=lambda: Point(1216, 963), log_info=lambda _: None,
+        task = SimpleNamespace(read_position=lambda: Point(1245, 967), log_info=lambda _: None,
                                defend_if_needed=lambda: False)
-        self.assertEqual(Point(1216, 963), Task.fly_to_reference(task, Point(1224, 950)))
+        self.assertEqual(Point(1245, 967), Task.fly_to_reference(task, Point(1224, 950)))
 
     def test_coarse_local_step_uses_minimap_facing_without_opening_map(self):
         task, events = self.task()
@@ -78,7 +104,7 @@ class TestGatheringVisualSearch(unittest.TestCase):
     def test_visible_ore_is_centered_before_short_approach_without_opening_map(self):
         task, events = self.task()
         # Right edge -> centered but distant -> centered within attack distance.
-        views = [[Box(1030, 220, 90, 110)], [Box(595, 250, 70, 70)],
+        views = [[Box(1030, 220, 30, 70)], [Box(1030, 220, 30, 70)], [Box(595, 250, 70, 70)],
                  [Box(595, 250, 70, 70)], [Box(570, 290, 120, 200)],
                  [Box(570, 290, 120, 200)]]
         with patch('src.task.gathering.route_task.find_visible_ore', side_effect=views):
@@ -96,6 +122,13 @@ class TestGatheringVisualSearch(unittest.TestCase):
         self.assertLessEqual(len(turns), 40)
         self.assertLessEqual(sum(e[1] for e in events if e[0] in ('w', 'a', 's', 'd')), 2)
         self.assertFalse(any(e[0] == 'm' for e in events))
+
+    def test_confirmed_near_ore_does_not_require_centering_the_whole_view(self):
+        task, events = self.task()
+        ore = Box(238, 226, 96, 122)
+        with patch('src.task.gathering.route_task.find_visible_ore', return_value=[ore]):
+            self.assertIs(ore, Task.find_and_approach_ore(task))
+        self.assertFalse(any(event[0] in ('turn', 'w', 'a', 's', 'd') for event in events))
 
     def test_combat_failure_prevents_further_camera_or_movement(self):
         task, events = self.task()
@@ -133,3 +166,13 @@ class TestGatheringVisualSearch(unittest.TestCase):
         task = SimpleNamespace(config={'采矿角色': 4})
         with self.assertRaisesRegex(RuntimeError, '1、2或3'):
             Task.select_mining_character(task)
+
+    def test_climbing_exit_key_requires_exact_character_and_observed_button_position(self):
+        task = SimpleNamespace(frame=np.zeros((1080, 1920, 3), np.uint8),
+            in_team_and_world=lambda: True,
+            ocr=lambda **kwargs: [Box(1610, 1000, 25, 27, confidence=.904, name='X')])
+        self.assertTrue(Task.is_climbing(task))
+        task.ocr = lambda **kwargs: [Box(1534, 974, 9, 8, confidence=.90, name='X')]
+        self.assertFalse(Task.is_climbing(task))
+        task.ocr = lambda **kwargs: [Box(1610, 1000, 25, 27, confidence=.90, name='E')]
+        self.assertFalse(Task.is_climbing(task))

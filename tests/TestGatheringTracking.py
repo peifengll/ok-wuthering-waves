@@ -1,6 +1,7 @@
 from importlib import import_module, util
 from pathlib import Path
 import unittest
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -28,7 +29,8 @@ class FakeTrackingTask:
     def find_one(self, name, **kwargs):
         assert name in ('scarletthorn_map_tracking', 'scarletthorn_map_tracking_selected',
                         'scarletthorn_map_tracking_core',
-                        'scarletthorn_map_tracking_selected_1080')
+                        'scarletthorn_map_tracking_selected_1080',
+                        'scarletthorn_map_tracking_basket_1080')
         assert kwargs['frame'].shape == (720, 1280, 3)
         assert kwargs['threshold'] == .85
         return self.cart
@@ -39,6 +41,11 @@ class FakeTrackingTask:
 
     def route_anchor(self, frame):
         return self.anchor
+
+    def map_registration(self, frame):
+        anchor, origin = self.anchor
+        return SimpleNamespace(to_reference=lambda point: (
+            point[0] - anchor.x + origin[0], point[1] - anchor.y + origin[1]))
 
     def prepare_input(self):
         self.events.append('prepare')
@@ -84,6 +91,61 @@ class FakeTrackingTask:
 
 
 class TestGatheringTracking(unittest.TestCase):
+    def test_bare_basket_uses_the_selection_circle_as_its_reference_center(self):
+        task = FeatureTask()
+        root = Path(__file__).resolve().parents[1]
+        path = root / 'ok_templates/scarletthorn-map-tracking-basket-1080.png'
+        task.frame = cv2.imread(str(path))
+        self.assertIsNotNone(task.frame)
+        marker = import_module('src.task.gathering.route_task').find_tracking_marker(task)
+        self.assertIsNotNone(marker)
+        self.assertGreaterEqual(marker.confidence, .85)
+        self.assertAlmostEqual(960, marker.x + marker.width / 2, delta=1)
+        self.assertAlmostEqual(540, marker.y + marker.height / 2, delta=1)
+
+    def test_bare_basket_matches_an_independent_real_1080_capture(self):
+        task = FeatureTask()
+        path = Path(__file__).resolve().parent / 'images/gathering/scarletthorn-map-tracking-basket-independent-1080.png'
+        task.frame = cv2.imread(str(path))
+        self.assertIsNotNone(task.frame)
+        marker = import_module('src.task.gathering.route_task').find_tracking_marker(task)
+        self.assertIsNotNone(marker)
+        self.assertGreaterEqual(marker.confidence, .85)
+        self.assertAlmostEqual(960, marker.x + marker.width / 2, delta=2)
+        self.assertAlmostEqual(540, marker.y + marker.height / 2, delta=2)
+
+    def test_two_native_basket_bodies_are_rejected_after_center_calibration(self):
+        task = FeatureTask()
+        root = Path(__file__).resolve().parents[1]
+        original = cv2.imread(str(root / 'ok_templates/scarletthorn-map-tracking-basket-1080.png'))
+        self.assertIsNotNone(original)
+        task.frame = original.copy()
+        task.frame[700:740, 1100:1150] = original[528:568, 935:985]
+        matches = task.find_feature('scarletthorn_map_tracking_basket_1080', threshold=.85,
+                                    frame=task.frame, box=Box(96, 108, 1728, 918))
+        self.assertGreaterEqual(len(matches), 2)
+        with self.assertRaisesRegex(RuntimeError, '多个.*富集区标记'):
+            import_module('src.task.gathering.route_task').find_tracking_marker(task)
+
+    def test_tracking_marker_and_terrain_anchor_use_one_capture(self):
+        class ChangingFrameTask(FakeTrackingTask):
+            frame_reads = 0
+            def __getattribute__(self, name):
+                if name == 'frame':
+                    value = object.__getattribute__(self, 'frame_reads') + 1
+                    self.frame_reads = value
+                    return np.full((720, 1280, 3), value, dtype=np.uint8)
+                return super().__getattribute__(name)
+            def find_feature(self, name, **kwargs):
+                self.marker_frame = int(kwargs['frame'][0, 0, 0])
+                return super().find_feature(name, **kwargs)
+            def route_anchor(self, frame):
+                self.anchor_frame = int(frame[0, 0, 0])
+                return self.anchor
+        task = ChangingFrameTask()
+        import_module('src.task.gathering.route_task').select_tracked_scarletthorn(task)
+        self.assertEqual(task.marker_frame, task.anchor_frame)
+
     def test_native_1080_selected_marker_matches_an_independent_real_capture(self):
         task = FeatureTask()
         path = Path(__file__).resolve().parent / 'images/gathering/scarletthorn-map-tracking-selected-1080.png'

@@ -1,6 +1,8 @@
 """Inventory orchestration only; real matching lives in InventoryVision tests."""
 
 from collections import deque
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -17,21 +19,26 @@ class InventoryInteraction:
         self.events = []
         self.move_error = None
         self.stuck = False
+        self.drag_start = None
 
     def mouse_down(self, x, y):
         self.events.append(('down', x, y))
+        self.drag_start = (self.task.thumb_top, self.task.page)
 
     def move(self, x, y):
         self.events.append(('move', x, y))
         if self.move_error:
             raise self.move_error
         if not self.stuck:
-            old = self.task.thumb_top
             self.task.thumb_top = y * 1.5 - self.task.thumb_height / 2
-            self.task.page = 0 if self.task.thumb_top < old else self.task.page + 1
 
     def mouse_up(self):
         self.events.append(('up',))
+        if self.drag_start is not None:
+            old_top, old_page = self.drag_start
+            if not self.stuck and self.task.thumb_top != old_top:
+                self.task.page = 0 if self.task.thumb_top < old_top else old_page + 1
+            self.drag_start = None
 
 
 class InventoryTask:
@@ -42,6 +49,12 @@ class InventoryTask:
     drag_inventory_thumb = route_task.ScarletthornTask.drag_inventory_thumb
     open_scarletthorn_tracking_from_bag = route_task.ScarletthornTask.open_scarletthorn_tracking_from_bag
 
+    def leave_overlays(self, allow_inventory=False):
+        return route_task.ScarletthornTask.leave_overlays(self, allow_inventory=allow_inventory)
+
+    def read_selected_scarletthorn_count(self):
+        return route_task.ScarletthornTask.read_selected_scarletthorn_count(self)
+
     TAB = Box(48, 477, 48, 48)
     ITEM = Box(210, 240, 54, 54)
     SOURCE = Box(1390, 610, 350, 45, name='富集区采集获得')
@@ -49,7 +62,8 @@ class InventoryTask:
 
     def __init__(self, *, state='map', bag_key='b', item_page=0,
                  tab_feature='scarletthorn_materials_tab_unselected',
-                 detail_names=('红针晶簇', '红针晶簇'), source_text='富集区采集获得'):
+                 detail_names=('红针晶簇', '红针晶簇'), source_text='富集区采集获得',
+                 count_texts=(('拥有11',), ('拥有11',))):
         self.frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         self.state = state
         self.key_config = {'Bag Key': bag_key}
@@ -57,10 +71,13 @@ class InventoryTask:
         self.tab_feature = tab_feature
         self.detail_names = deque(detail_names)
         self.source_text = source_text
+        self.count_texts = deque(count_texts)
         self.page = 0
         self.thumb_top = 138
         self.thumb_height = 80
         self.events = []
+        self.elapsed = 0
+        self.overlay_stuck = False
         self.features_requested = []
         self.interaction = InventoryInteraction(self)
         self.executor = SimpleNamespace(interaction=self.interaction)
@@ -72,12 +89,24 @@ class InventoryTask:
         pass
 
     def route_anchor(self, frame):
-        return (Box(720, 810, 150, 150), (720, 810)) if self.state == 'map' else None
+        return ((Box(720, 810, 150, 150), (720, 810))
+                if self.state in ('map', 'selected_map', 'tracking_map') else None)
+
+    def in_team_and_world(self):
+        return self.state == 'world'
 
     def send_key(self, key, **kwargs):
         self.events.append(('key', key))
-        if key == 'm' and self.state == 'map':
+        if key == 'esc':
+            if self.state == 'world' or self.state == 'unknown':
+                raise AssertionError(f'Esc must never be sent in {self.state}')
+            if not self.overlay_stuck:
+                self.state = {'selected_map': 'map', 'map': 'world',
+                              'tracking_map': 'materials'}.get(self.state, 'world')
+        elif key == 'm' and self.state == 'map':
             self.state = 'world'
+        elif key == 'm' and self.state == 'world':
+            self.state = 'map'
         elif key == self.key_config['Bag Key'] and self.state == 'world':
             self.state = 'weapons'
         else:
@@ -101,7 +130,7 @@ class InventoryTask:
         return self.frame
 
     def sleep(self, duration):
-        pass
+        self.elapsed += duration
 
     def find_feature(self, name, **kwargs):
         # Recognition is injected here; no claim about the black fixture's pixels.
@@ -127,6 +156,10 @@ class InventoryTask:
             name = self.detail_names.popleft() if self.detail_names else '红针晶簇'
             self.events.append(('detail', name))
             return [Box(1380, 125, 320, 45, name=name)]
+        if (box.x, box.y) == (1310, 350) and self.state == 'selected':
+            texts = self.count_texts.popleft() if self.count_texts else ()
+            self.events.append(('count', texts))
+            return [Box(1330, 365, 220, 40, name=text) for text in texts]
         if box.x == 1280 and box.height == 1080 and self.state == 'selected':
             return [Box(self.SOURCE.x, self.SOURCE.y, self.SOURCE.width,
                         self.SOURCE.height, name=self.source_text), self.USE]
@@ -157,11 +190,60 @@ class TestGatheringInventoryFlow(unittest.TestCase):
     def clicks(self, task):
         return [event[1] for event in task.events if event[0] == 'click']
 
+    def test_inventory_verification_reads_two_equal_counts_without_opening_tracking(self):
+        self.assertTrue(callable(getattr(route_task.ScarletthornTask,
+                                         'read_selected_scarletthorn_count', None)))
+        task = InventoryTask(count_texts=(('拥 有 1 1',), ('拥有11',)))
+        with TemporaryDirectory() as folder:
+            task.artifact_directory = Path(folder)
+            with patch.object(route_task, 'inventory_scroll_thumb', side_effect=task.thumb):
+                count = task.open_scarletthorn_tracking_from_bag(open_tracking=False)
+            self.assertEqual(11, count)
+            self.assertEqual(11, task._last_inventory_count)
+            self.assertEqual('selected', task.state)
+            self.assertEqual(['materials', 'item'], self.clicks(task))
+            self.assertEqual(1, len(list(Path(folder).glob('inventory-selected-*.png'))))
+        detail_events = [i for i, event in enumerate(task.events) if event[0] == 'detail']
+        count_events = [i for i, event in enumerate(task.events) if event[0] == 'count']
+        self.assertEqual(2, len(count_events))
+        self.assertLess(detail_events[-1], count_events[0])
+
+    def test_invalid_or_changing_inventory_counts_never_open_tracking_or_guess_zero(self):
+        cases = (
+            ((), ()),
+            (('11',), ('11',)),
+            (('拥有11个',), ('拥有11个',)),
+            (('拥有1000000000',), ('拥有1000000000',)),
+            (('拥有11', '拥有11'), ('拥有11',)),
+            (('拥有11',), ('拥有12',)),
+        )
+        for texts in cases:
+            with self.subTest(texts=texts):
+                task = InventoryTask(count_texts=texts)
+                with patch.object(route_task, 'inventory_scroll_thumb', side_effect=task.thumb):
+                    with self.assertRaisesRegex(RuntimeError, '库存|拥有'):
+                        task.open_scarletthorn_tracking_from_bag()
+                self.assertEqual(['materials', 'item'], self.clicks(task))
+                self.assertFalse(hasattr(task, '_last_inventory_count'))
+
+    def test_an_explicit_zero_inventory_count_is_valid(self):
+        task = InventoryTask(count_texts=(('拥有0',), ('拥有0',)))
+        with patch.object(route_task, 'inventory_scroll_thumb', side_effect=task.thumb):
+            self.assertEqual(0, task.open_scarletthorn_tracking_from_bag(open_tracking=False))
+        self.assertEqual(0, task._last_inventory_count)
+
+    def test_default_tracking_preserves_flow_and_records_the_inventory_count(self):
+        task = InventoryTask()
+        self.assertIsNone(self.run_flow(task))
+        self.assertEqual('tracking_map', task.state)
+        self.assertEqual(11, task._last_inventory_count)
+        self.assertEqual(['materials', 'item', 'source'], self.clicks(task))
+
     def test_untracked_map_opens_configured_bag_and_verified_material_source(self):
         task = InventoryTask(bag_key='i')
         self.run_flow(task)
         self.assertEqual('tracking_map', task.state)
-        self.assertEqual(['m', 'i'], [e[1] for e in task.events if e[0] == 'key'])
+        self.assertEqual(['esc', 'i'], [e[1] for e in task.events if e[0] == 'key'])
         self.assertEqual(['materials', 'item', 'source'], self.clicks(task))
         item_index = task.events.index(('click', 'item'))
         source_index = task.events.index(('click', 'source'))
@@ -178,33 +260,15 @@ class TestGatheringInventoryFlow(unittest.TestCase):
                 self.assertEqual(['materials', 'item', 'source'], self.clicks(task))
 
     def test_selected_map_may_require_two_close_keys_before_world(self):
-        task = InventoryTask()
-        original = task.send_key
-        first = True
-        def send(key, **kwargs):
-            nonlocal first
-            if key == 'm' and first:
-                first = False
-                task.events.append(('key', key))
-                return
-            original(key, **kwargs)
-        task.send_key = send
+        task = InventoryTask(state='selected_map')
         self.run_flow(task)
-        self.assertEqual(['m', 'm', 'b'], [e[1] for e in task.events if e[0] == 'key'])
+        self.assertEqual(['esc', 'esc', 'b'], [e[1] for e in task.events if e[0] == 'key'])
 
     def test_material_tracking_map_can_return_to_underlying_inventory(self):
-        task = InventoryTask()
-        original = task.send_key
-        def send(key, **kwargs):
-            if key == 'm' and task.state == 'map':
-                task.events.append(('key', key))
-                task.state = 'materials'
-                return
-            original(key, **kwargs)
-        task.send_key = send
+        task = InventoryTask(state='tracking_map')
         self.run_flow(task)
         self.assertEqual('tracking_map', task.state)
-        self.assertEqual(['m'], [e[1] for e in task.events if e[0] == 'key'])
+        self.assertEqual(['esc'], [e[1] for e in task.events if e[0] == 'key'])
 
     def test_already_open_materials_need_no_bag_or_map_hotkeys(self):
         task = InventoryTask(state='materials')
@@ -240,8 +304,8 @@ class TestGatheringInventoryFlow(unittest.TestCase):
         self.run_flow(task)
         self.assertEqual(0, task.page)
         moves = [e for e in task.interaction.events if e[0] == 'move']
-        self.assertEqual(1, len(moves))
-        self.assertAlmostEqual((138 + task.thumb_height / 2) / 1.5, moves[0][2])
+        self.assertEqual(6, len(moves))
+        self.assertAlmostEqual((138 + task.thumb_height / 2) / 1.5, moves[-1][2])
 
     def test_missing_item_stops_at_the_page_limit_without_other_item_clicks(self):
         task = InventoryTask(item_page=None)
@@ -259,7 +323,8 @@ class TestGatheringInventoryFlow(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '未能向下滚动'):
             self.run_flow(task)
         self.assertEqual(['materials'], self.clicks(task))
-        self.assertEqual(['down', 'move', 'up'] * 2, [e[0] for e in task.interaction.events])
+        self.assertEqual((['down'] + ['move'] * 6 + ['up']) * 2,
+                         [e[0] for e in task.interaction.events])
 
     def test_delayed_scroll_frame_is_reobserved_before_reporting_stalled(self):
         task = InventoryTask(item_page=1)
@@ -284,20 +349,97 @@ class TestGatheringInventoryFlow(unittest.TestCase):
         self.assertEqual(['down', 'move', 'up'], [e[0] for e in task.interaction.events])
         self.assertEqual([], self.clicks(task))
 
+    def test_drag_waits_after_press_then_moves_in_six_linear_steps_before_release(self):
+        events = []
+        task = SimpleNamespace(
+            frame=np.zeros((720, 1280, 3), dtype=np.uint8),
+            inventory_header=lambda: '素材', prepare_input=lambda: events.append(('prepare',)),
+            sleep=lambda seconds: events.append(('sleep', seconds)),
+            next_frame=lambda: events.append(('frame',)),
+            executor=SimpleNamespace(interaction=SimpleNamespace(
+                mouse_down=lambda x, y: events.append(('down', x, y)),
+                move=lambda x, y: events.append(('move', x, y)),
+                mouse_up=lambda: events.append(('up',)))))
+        route_task.ScarletthornTask.drag_inventory_thumb(task, Box(1228, 200, 6, 80), 420)
+        self.assertEqual(('prepare',), events[0])
+        self.assertEqual(('down', 1231 / 1.5, 160), events[1])
+        self.assertEqual(('sleep', .15), events[2])
+        moves = [event for event in events if event[0] == 'move']
+        self.assertEqual(6, len(moves))
+        for index, event in enumerate(moves, 1):
+            self.assertAlmostEqual(1231 / 1.5, event[1])
+            self.assertAlmostEqual((240 + 180 * index / 6) / 1.5, event[2])
+        self.assertEqual(6, events.count(('sleep', .05)))
+        self.assertEqual([('sleep', .1), ('up',), ('sleep', .45), ('frame',)], events[-4:])
+
+    def test_drag_interrupted_during_press_wait_releases_without_moving(self):
+        task = InventoryTask(state='materials')
+        def interrupted_wait(seconds):
+            raise RuntimeError('press wait interrupted')
+        task.sleep = interrupted_wait
+        with self.assertRaisesRegex(RuntimeError, 'press wait interrupted'):
+            task.drag_inventory_thumb(Box(1228, 200, 6, 80), 400)
+        self.assertEqual(['down', 'up'], [e[0] for e in task.interaction.events])
+
 
 class TestInventoryRetryRecovery(unittest.TestCase):
-    def test_retry_closes_a_known_inventory_with_its_configured_key(self):
-        events = []
-        task = SimpleNamespace(inventory_header=lambda: '素材', key_config={'Bag Key': 'v'},
-            prepare_input=lambda: events.append('focus'),
-            send_key=lambda key, **kwargs: events.append(key),
-            wait_in_team_and_world=lambda **kwargs: events.append('world'))
+    def test_retry_closes_a_known_inventory_with_escape(self):
+        task = InventoryTask(state='materials', bag_key='v')
         self.assertTrue(route_task.ScarletthornTask.close_inventory_if_open(task))
-        self.assertEqual(['focus', 'v', 'world'], events)
+        self.assertEqual('world', task.state)
+        self.assertEqual(['esc'], [e[1] for e in task.events if e[0] == 'key'])
 
     def test_retry_does_not_toggle_the_bag_from_other_screens(self):
         task = SimpleNamespace(inventory_header=lambda: None)
         self.assertFalse(route_task.ScarletthornTask.close_inventory_if_open(task))
+
+
+class TestInventoryOverlayRecovery(unittest.TestCase):
+    def test_world_stops_without_sending_escape(self):
+        self.assertTrue(callable(getattr(route_task.ScarletthornTask, 'leave_overlays', None)))
+        task = InventoryTask(state='world')
+        self.assertEqual('world', task.leave_overlays())
+        self.assertEqual([], [e for e in task.events if e[0] == 'key'])
+
+    def test_selected_map_closes_two_layers_then_stops_at_world(self):
+        task = InventoryTask(state='selected_map')
+        self.assertEqual('world', task.leave_overlays())
+        self.assertEqual(['esc', 'esc'], [e[1] for e in task.events if e[0] == 'key'])
+
+    def test_map_from_bag_can_stop_at_inventory_or_continue_to_world(self):
+        for allow_inventory, expected, presses in ((True, 'inventory', 1), (False, 'world', 2)):
+            with self.subTest(allow_inventory=allow_inventory):
+                task = InventoryTask(state='tracking_map')
+                self.assertEqual(expected, task.leave_overlays(allow_inventory=allow_inventory))
+                self.assertEqual(['esc'] * presses,
+                                 [e[1] for e in task.events if e[0] == 'key'])
+
+    def test_unknown_screen_times_out_without_blind_escape(self):
+        task = InventoryTask(state='unknown')
+        with patch('time.monotonic', side_effect=lambda: task.elapsed):
+            with self.assertRaisesRegex(RuntimeError, '界面|恢复'):
+                task.leave_overlays()
+        self.assertEqual([], [e for e in task.events if e[0] == 'key'])
+        self.assertLessEqual(task.elapsed, 8.01)
+
+    def test_a_stuck_verified_map_never_sends_more_than_six_escapes(self):
+        task = InventoryTask(state='map')
+        task.overlay_stuck = True
+        with self.assertRaisesRegex(RuntimeError, '界面|恢复'):
+            task.leave_overlays()
+        self.assertEqual(['esc'] * 6, [e[1] for e in task.events if e[0] == 'key'])
+
+    def test_safe_return_leaves_map_and_bag_before_opening_its_route_map(self):
+        task = InventoryTask(state='tracking_map')
+        task._safe_beacon = ('beacon', ('小型信标',))
+        def travel(**kwargs):
+            self.assertEqual('map', task.state)
+            task.state = 'world'
+        task.select_start_beacon = travel
+        route_task.ScarletthornTask.return_to_safe_beacon(task)
+        self.assertEqual(['esc', 'esc', 'm', 'm'],
+                         [e[1] for e in task.events if e[0] == 'key'])
+        self.assertEqual('map', task.state)
 
 
 if __name__ == '__main__':

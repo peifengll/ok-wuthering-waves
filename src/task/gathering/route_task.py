@@ -13,6 +13,7 @@ from src.task.gathering.browser_focus import focus_cloud_game_video
 from src.task.gathering.cloud_session import ensure_cloud_session_connected
 from src.task.gathering.combat_guard import defend
 from src.task.gathering.map_vision import _reference_frame, find_route_anchor
+from src.task.gathering.map_registration import register_map
 from src.task.gathering.navigation import Point, ProgressGuard
 from src.task.gathering.ore_vision import find_visible_ore
 from src.task.gathering.receipts import ScarletthornReceipts
@@ -40,6 +41,19 @@ _BAG_HEADER = Box(35, 25, 410, 90)
 _BAG_GRID = Box(160, 130, 1050, 775)
 _BAG_SIDEBAR = Box(15, 125, 110, 820)
 _BAG_SCROLL_TOP, _BAG_SCROLL_BOTTOM = 138, 905
+
+
+class MiningResultUnconfirmed(RuntimeError):
+    """A mining observation needs authoritative inventory verification."""
+
+
+def inventory_gain(before, after, expected):
+    if type(before) is not int or type(after) is not int or before < 0 or after < 0:
+        raise RuntimeError('红针晶簇库存未能可靠核对，未判定采集完成。')
+    increase = after - before
+    if increase < expected:
+        raise RuntimeError(f'红针晶簇库存{before}→{after}，实际增加{increase}份，预期至少{expected}份；未判定完成。')
+    return increase
 
 
 def ore_is_near(frame, ore):
@@ -112,9 +126,9 @@ def confirm_tracking_dialog(task):
     return True
 
 
-def find_tracking_marker(task):
+def find_tracking_marker(task, frame=None):
     """Match small icons at native resolution, then return reference geometry."""
-    native = task.frame
+    native = task.frame if frame is None else frame
     _reference_frame(native)  # Validate the supported capture geometry.
     scale = 1920 / native.shape[1]
     native_map = Box(_MAP.x / scale, _MAP.y / scale,
@@ -123,11 +137,16 @@ def find_tracking_marker(task):
     # The centered core excludes the translucent tracking ring/background;
     # retain the larger templates for selected and previously recorded states.
     for name in ('scarletthorn_map_tracking', 'scarletthorn_map_tracking_selected',
-                 'scarletthorn_map_tracking_core', 'scarletthorn_map_tracking_selected_1080'):
+                 'scarletthorn_map_tracking_core', 'scarletthorn_map_tracking_selected_1080',
+                 'scarletthorn_map_tracking_basket_1080'):
         for cart in task.find_feature(name, threshold=.85, frame=native, box=native_map):
             cart = Box(cart.x * scale, cart.y * scale,
                        cart.width * scale, cart.height * scale,
                        confidence=cart.confidence, name=cart.name)
+            if name == 'scarletthorn_map_tracking_basket_1080':
+                # The native source body bbox (935,528,50,40) is centered at
+                # (960,548); geographic clicks use the selection circle (960,540).
+                cart.y -= 8
             if not _inside(cart, _MAP) or not .85 <= cart.confidence <= 1:
                 raise RuntimeError('富集区标记超出地图范围或识别不可靠，已停止。')
             carts.append(cart)
@@ -148,18 +167,19 @@ def find_tracking_marker(task):
 
 def select_tracked_scarletthorn(task) -> Point | None:
     """Verify marker identity before travel; return its pan-independent point."""
-    cart = find_tracking_marker(task)
+    native = task.frame
+    cart = find_tracking_marker(task, frame=native)
     if cart is None:
         return None
-    frame = _reference_frame(task.frame)
+    frame = _reference_frame(native)
     found = task.route_anchor(frame)
     if found is None:
         raise RuntimeError('未能识别追踪区域的地图参照，无法可靠定位，已停止。')
     anchor, origin = found
     if anchor is None or not _inside(anchor, _MAP):
         raise RuntimeError('地图参照超出可用范围，无法可靠定位，已停止。')
-    target = Point(cart.x + cart.width / 2 + origin[0] - anchor.x,
-                   cart.y + cart.height / 2 + origin[1] - anchor.y)
+    target = Point(*task.map_registration(native).to_reference(
+        (cart.x + cart.width / 2, cart.y + cart.height / 2)))
 
     _click(task, cart)
     task.next_frame()
@@ -189,10 +209,12 @@ class ScarletthornTask(BaseWWTask):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = 'Scarletthorn gathering (experimental)'
-        self.description = '自动从背包选择红针晶簇并开启富集区追踪。仅支持简体中文游戏界面及已记录的荒石高地沿海范围。请使用存活的近战角色；无法确认位置、矿点或掉落时会停止。'
+        self.description = '自动选择红针晶簇并追踪，采集附近可确认的剩余矿，按真实库存新增数量结束；没有新增会明确显示0份。遇敌自动反击。仅支持简体中文及已记录的荒石高地沿海范围，请设置存活的近战采矿角色。'
         self.supported_languages = ['zh_CN']
         self.default_config['Western camp route'] = False
         self.default_config['采矿角色'] = 1
+        self.default_config['必须采满目标数量'] = False
+        self.config_description['必须采满目标数量'] = '默认关闭：附近剩余矿搜索结束后按实际新增数量完成；没有新增则明确显示0。开启后才要求采满本轮目标。'
         self.config_description['采矿角色'] = '采矿前切换到此队伍位置（1、2或3），请设置为存活的近战角色；遇敌战斗后也会恢复该位置。'
         self.config_description['Western camp route'] = '开启后使用远望营地西侧固定路线；关闭时自动从背包选择红针晶簇并开启富集区追踪。'
         self._start_ready = False
@@ -229,10 +251,42 @@ class ScarletthornTask(BaseWWTask):
         """Make retrying a stopped inventory search safe without manual recovery."""
         if self.inventory_header() is None:
             return False
-        self.prepare_input()
-        self.send_key(self.key_config.get('Bag Key', 'b'), down_time=.2, after_sleep=.7)
-        self.wait_in_team_and_world(time_out=5)
+        self.leave_overlays()
         return True
+
+    def leave_overlays(self, allow_inventory=False):
+        """Dismiss verified map/bag layers, stopping before Esc can open a menu."""
+        from time import monotonic
+
+        deadline = monotonic() + 8
+        escapes = 0
+        for _ in range(41):
+            self.next_frame()
+            header = self.inventory_header()
+            if header is not None:
+                if allow_inventory:
+                    return 'inventory'
+                overlay = True
+            else:
+                if self.in_team_and_world():
+                    return 'world'
+                overlay = self.route_anchor(self.frame) is not None
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                break
+            if overlay:
+                if escapes >= 6:
+                    break
+                self.prepare_input()
+                if monotonic() >= deadline:
+                    break
+                self.send_key('esc', down_time=.12, after_sleep=.6)
+                escapes += 1
+            else:
+                # Loading, an unrelated dialog or an unknown screen grants no
+                # permission to press Esc. Reobserve briefly within the deadline.
+                self.sleep(min(.2, remaining))
+        raise RuntimeError('未能在界面恢复时限内离开已确认的地图或背包，已停止，未盲按退出。')
 
     def inventory_features(self, names, bounds, gray=False):
         native = self.frame
@@ -259,27 +313,43 @@ class ScarletthornTask(BaseWWTask):
         interaction = self.executor.interaction
         try:
             interaction.mouse_down(x * scale, y * scale)
-            interaction.move(x * scale, target_center_y * scale)
-            self.sleep(.2)
+            self.sleep(.15)
+            for step in range(1, 7):
+                next_y = y + (target_center_y - y) * step / 6
+                interaction.move(x * scale, next_y * scale)
+                self.sleep(.05)
+            self.sleep(.1)
         finally:
             interaction.mouse_up()
         self.sleep(.45)
         self.next_frame()
 
-    def open_scarletthorn_tracking_from_bag(self):
+    def read_selected_scarletthorn_count(self):
+        """Read only after the caller has verified the selected material's name."""
+        import re
+
+        counts = []
+        for attempt in range(2):
+            self.next_frame()
+            boxes = self.ocr(frame=_reference_frame(self.frame), box=Box(1310, 350, 320, 60))
+            matches = [re.fullmatch(r'拥有([0-9]{1,9})', _text(box)) for box in boxes]
+            matches = [match for match in matches if match is not None]
+            if len(matches) != 1:
+                raise RuntimeError('未能唯一识别红针晶簇的“拥有”库存数量，已停止，未猜测为零。')
+            counts.append(int(matches[0].group(1)))
+            if attempt == 0:
+                self.sleep(.2)
+        if counts[0] != counts[1]:
+            raise RuntimeError('两帧红针晶簇库存数量不一致，已停止。')
+        return counts[0]
+
+    def open_scarletthorn_tracking_from_bag(self, open_tracking=True):
         """Find the material visually, verify its name, and open its resource area."""
         self.info_set('当前步骤', '自动打开背包并选择红针晶簇')
-        self.prepare_input()
-        for _ in range(3):
-            if self.inventory_header() is not None or self.route_anchor(self.frame) is None:
-                break
-            # M may first dismiss a selected marker or return to the underlying
-            # bag. Reobserve that state before trying to open a new inventory.
-            self.prepare_input()
-            self.send_key('m', down_time=.2, after_sleep=.7)
-            self.next_frame()
+        self.leave_overlays(allow_inventory=True)
         if self.inventory_header() is None:
             self.wait_in_team_and_world(time_out=5)
+            self.prepare_input()
             self.send_key(self.key_config.get('Bag Key', 'b'), down_time=.2, after_sleep=.8)
             if not self.wait_until(lambda: self.inventory_header() is not None,
                                    time_out=5, raise_if_not_found=False):
@@ -318,6 +388,17 @@ class ScarletthornTask(BaseWWTask):
                     if not any(_text(box) == '红针晶簇' for box in names):
                         raise RuntimeError('所选物品名称未确认为红针晶簇，已停止，未执行使用操作。')
                     self.sleep(.2)
+                count = self.read_selected_scarletthorn_count()
+                self._last_inventory_count = count
+                folder = getattr(self, 'artifact_directory', None)
+                if folder:
+                    destination = Path(folder)
+                    destination.mkdir(parents=True, exist_ok=True)
+                    path = destination / f'inventory-selected-{uuid4().hex}.png'
+                    if not cv2.imwrite(str(path), self.frame):
+                        raise RuntimeError('无法保存本轮红针晶簇库存截图，已停止。')
+                if not open_tracking:
+                    return count
                 panel = self.ocr(frame=_reference_frame(self.frame), box=_PANEL)
                 source = _unique_text(panel, '富集区采集获得', Box(1280, 500, 640, 400))
                 self.info_set('当前步骤', '自动开启红针晶簇富集区追踪')
@@ -362,6 +443,9 @@ class ScarletthornTask(BaseWWTask):
         slot = self.config.get('采矿角色', 1)
         if type(slot) is not int or slot not in (1, 2, 3):
             raise RuntimeError('采矿角色必须设置为队伍位置1、2或3。')
+        team = self.in_team()
+        if team[0] and team[1] == slot - 1:
+            return
         self.prepare_input()
         self.send_key(str(slot), down_time=.12, after_sleep=.5)
         if not self.wait_until(lambda: self.in_team()[0] and self.in_team()[1] == slot - 1,
@@ -412,6 +496,7 @@ class ScarletthornTask(BaseWWTask):
         """Use the last map direction and current minimap facing for one short step."""
         if not 0 < duration <= .6:
             raise ValueError('矿区粗接近单步不能超过0.6秒。')
+        self.leave_wall_if_climbing()
         self.prepare_input()
         self.send_key('w', down_time=.08, after_sleep=.3)
         desired = degrees(atan2(target.y - position.y, target.x - position.x)) % 360
@@ -420,14 +505,34 @@ class ScarletthornTask(BaseWWTask):
                      else 'a' if -135 <= difference < -45 else 's')
         self.prepare_input()
         self.send_key(direction, down_time=duration, after_sleep=.4)
+        self.leave_wall_if_climbing()
         return duration + .08
 
-    def find_and_approach_ore(self, target=None, position=None):
+    def is_climbing(self):
+        if not self.in_team_and_world():
+            return False
+        labels = self.ocr(frame=_reference_frame(self.frame), box=Box(1575, 975, 120, 65))
+        return any(_text(box).upper() == 'X' and box.confidence >= .85
+                   and _inside(box, Box(1605, 995, 40, 40)) for box in labels)
+
+    def leave_wall_if_climbing(self):
+        if not self.is_climbing():
+            return False
+        self.info_set('当前步骤', '检测到攀爬，先下墙')
+        self.prepare_input()
+        self.send_key('x', down_time=.12, after_sleep=.6)
+        if not self.wait_until(lambda: not self.is_climbing(), time_out=3, raise_if_not_found=False):
+            raise RuntimeError('下墙后仍检测到攀爬状态，已停止移动与采矿。')
+        return True
+
+    def find_and_approach_ore(self, target=None, position=None, time_budget=65):
         """Search locally and approach visible crystals; never reopen the map here."""
         from time import monotonic
 
         self.info_set('当前步骤', '已接近矿区，扫视并识别附近红针晶簇')
-        deadline = monotonic() + 65
+        if not 0 < time_budget <= 65:
+            raise ValueError('附近搜索时限必须大于0且不超过65秒。')
+        deadline = monotonic() + time_budget
         search_turns, turns, approach_steps, walked = 0, 0, 0, 0.0
         if target is not None and position is not None and hypot(target.x - position.x, target.y - position.y) > 6:
             if self.defend_if_needed():
@@ -475,14 +580,6 @@ class ScarletthornTask(BaseWWTask):
                         walked += .2
                 continue
             ore = min(ores, key=lambda box: abs(box.x + box.width / 2 - width / 2))
-            offset = (ore.x + ore.width / 2) / width - .5
-            if abs(offset) > .07:
-                if approach_steps >= 20 or turns >= 40:
-                    break
-                self.turn_camera(max(-100, min(100, offset * 400)))
-                turns += 1
-                approach_steps += 1
-                continue
             # Do not walk or attack using a frame still arriving from before a turn.
             self.sleep(.2)
             self.next_frame()
@@ -493,11 +590,17 @@ class ScarletthornTask(BaseWWTask):
             if not stable:
                 continue
             ore = min(stable, key=lambda box: abs(box.x + box.width / 2 - width / 2))
-            if abs((ore.x + ore.width / 2) / width - .5) > .07:
-                continue
             if ore_is_near(self.frame, ore):
                 self.info_set('当前步骤', '已在近距离确认矿簇，准备采矿')
                 return ore
+            offset = (ore.x + ore.width / 2) / width - .5
+            if abs(offset) > .07:
+                if approach_steps >= 20 or turns >= 40:
+                    break
+                self.turn_camera(max(-100, min(100, offset * 400)))
+                turns += 1
+                approach_steps += 1
+                continue
             if walked + .25 > 2 or approach_steps >= 20:
                 break
             self.prepare_input()
@@ -505,7 +608,7 @@ class ScarletthornTask(BaseWWTask):
             walked += .25
             approach_steps += 1
         self.screenshot('scarletthorn-local-search-stopped', frame=self.frame)
-        raise RuntimeError('附近扫视或接近矿簇已达到上限，未能确认可采集位置，已停止。')
+        raise MiningResultUnconfirmed('附近扫视或接近矿簇已达到上限，未能确认可采集位置，已停止。')
 
     def mine_visible_nodes(self, counter, expected):
         """Attack a visually confirmed deposit with bounded inputs and receipts."""
@@ -513,11 +616,12 @@ class ScarletthornTask(BaseWWTask):
 
         if self.defend_if_needed():
             self.reacquire_after_combat()
+        self.leave_wall_if_climbing()
         self.next_frame()
         ores = find_visible_ore(self.frame)
         if not ores:
             self.screenshot('scarletthorn-ore-not-visually-confirmed', frame=self.frame)
-            raise RuntimeError('当前画面中未能确认红针晶簇矿点，已停止攻击。')
+            raise MiningResultUnconfirmed('当前画面中未能确认红针晶簇矿点，已停止攻击。')
 
         # A persistent receipt from the previous deposit cannot open a window.
         for attempt in range(9):
@@ -599,7 +703,10 @@ class ScarletthornTask(BaseWWTask):
                         if enough(counter.observe(self.loot_texts())):
                             finish_window()
                             return counter.total - starting_total
-                    raise RuntimeError('矿簇已离开画面且未能确认足够掉落，已停止攻击。')
+                    finish_window()
+                    if counter.total > starting_total:
+                        return counter.total - starting_total
+                    raise MiningResultUnconfirmed('矿簇已离开画面且未能确认足够掉落，已停止攻击。')
                 for _ in range(count):
                     self.mining_attack(duration, after_sleep=.35 if duration == .08 else .5)
                 self.next_frame()
@@ -615,17 +722,42 @@ class ScarletthornTask(BaseWWTask):
                     return counter.total - starting_total
                 if index + 1 < len(groups):
                     if not find_visible_ore(self.frame):
-                        raise RuntimeError('当前画面中未能确认剩余红针晶簇矿点，已停止攻击。')
+                        return counter.total - starting_total
                     counter.start_window(clear_texts)
                     active_window = True
             quantity = counter.total - starting_total
             if quantity < expected:
-                raise RuntimeError(f'本轮仅确认获得{quantity}份红针晶簇，预期{expected}份；无法确认采集完成，已停止。')
+                if quantity > 0:
+                    return quantity
+                raise MiningResultUnconfirmed(f'本轮仅确认获得{quantity}份红针晶簇，预期{expected}份；无法确认采集完成，已停止。')
             return quantity
         finally:
             if active_window:
                 finish_window()
             self.screenshot('scarletthorn-mining-receipts', frame=self.frame)
+
+    def gather_visible_region(self, counter, expected, target):
+        """Reacquire nearby nodes after a partial batch, without reopening the map."""
+        from time import monotonic
+        if type(expected) is not int or not 1 <= expected <= 3:
+            raise ValueError('本轮采矿目标必须为1到3份。')
+        starting_total = counter.total
+        deadline = monotonic() + 150
+        for attempt in range(expected):
+            before = counter.total
+            self.mine_visible_nodes(counter, expected=expected - counter.total + starting_total)
+            gained = counter.total - starting_total
+            if gained >= expected:
+                return gained
+            if counter.total <= before:
+                raise MiningResultUnconfirmed('本批未确认新增红针，已停止重复攻击。')
+            remaining = deadline - monotonic()
+            if attempt + 1 == expected or remaining <= 0:
+                break
+            self.info_set('当前步骤', f'已采到{gained}份，重新扫视附近剩余矿簇')
+            self.select_mining_character()
+            self.find_and_approach_ore(target, time_budget=min(65, remaining))
+        raise MiningResultUnconfirmed('附近采矿已达批次或时间上限，仍未确认目标数量。')
 
     def reacquire_after_combat(self):
         target = getattr(self, '_visual_target', None)
@@ -668,8 +800,8 @@ class ScarletthornTask(BaseWWTask):
         found = self.route_anchor(frame)
         if found is None:
             raise RuntimeError('未找到路线的地形参照，无法可靠定位，已停止。')
-        anchor, reference_origin = found
         frame = _reference_frame(frame)
+        registration = self.map_registration(frame)
         hsv = cv2.cvtColor(frame[108:1026, 96:1824], cv2.COLOR_BGR2HSV)
         mask = cv2.inRange(hsv, (22, 100, 170), (34, 255, 255))
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -688,11 +820,13 @@ class ScarletthornTask(BaseWWTask):
             if len(polygon) not in (3, 4) or arrow_geometry(contour)[0] < 4:
                 continue
             (x, y), _ = cv2.minEnclosingCircle(contour)
-            players.append(Point(x + 96 - anchor.x + reference_origin[0],
-                                 y + 108 - anchor.y + reference_origin[1]))
+            players.append(Point(*registration.to_reference((x + 96, y + 108))))
         if len(players) != 1:
             raise RuntimeError(f'无法唯一识别地图上的角色位置（识别到{len(players)}个标记），已停止。')
         return players[0]
+
+    def map_registration(self, frame):
+        return register_map(frame)
 
     def read_position(self):
         assert self.in_team_and_world(), '读取路线位置前必须处于大世界界面。'
@@ -750,19 +884,9 @@ class ScarletthornTask(BaseWWTask):
                 'windowId': info['windowId'], 'bounds': {'windowState': 'minimized'}})
             await session.detach()
         capture.run_in_loop(minimize())
+        self.leave_overlays()
         self.prepare_input()
-        self.close_inventory_if_open()
-        if not self.in_team_and_world():
-            for _ in range(2):
-                if not confirm_tracking_dialog(self):
-                    break
-                self.next_frame()
-        if self.in_team_and_world():
-            self.send_key('m', down_time=.2, after_sleep=.8)
-        elif self.route_anchor(self.frame) is None:
-            self.wait_in_team_and_world(time_out=45)
-            self.prepare_input()
-            self.send_key('m', down_time=.2, after_sleep=.8)
+        self.send_key('m', down_time=.2, after_sleep=.8)
         if not self.config.get('Western camp route', False):
             self.restore_nearby_tracking()
         self._tracked_target = self.choose_destination()
@@ -805,8 +929,7 @@ class ScarletthornTask(BaseWWTask):
         found = self.route_anchor(self.frame)
         if found is None:
             raise RuntimeError('未能确认远望营地附近地图及记录的缩放比例，已停止。')
-        anchor, origin = found
-        x, y = anchor.x + reference.x - origin[0], anchor.y + reference.y - origin[1]
+        x, y = self.map_registration(self.frame).to_screen((reference.x, reference.y))
         if not (96 < x < 1824 and 108 < y < 1026):
             raise RuntimeError('远望营地西侧信标不在可见地图内，已停止。')
         self.prepare_input()
@@ -862,26 +985,19 @@ class ScarletthornTask(BaseWWTask):
 
     def align_flight_heading(self, target):
         """Turn with bounded mouse deltas; middle-click can lock enemies."""
-        current = self.read_position()  # Also centers the cursor while the map is open.
+        current = self.read_position()
         self.prepare_input()
-        for _ in range(16):
+        for _ in range(24):
             if self.defend_if_needed():
                 current = self.read_position()
             self.send_key('w', down_time=.08, after_sleep=.35)
+            if self.leave_wall_if_climbing():
+                raise RuntimeError('飞行转向时进入攀爬，已下墙并停止本段移动。')
             desired = degrees(atan2(target.y - current.y, target.x - current.x)) % 360
             difference = (desired - self.heading(self.frame) + 180) % 360 - 180
             if abs(difference) <= 15:
                 return self.read_position()
-            height, width = self.frame.shape[:2]
-            delta = max(-100, min(100, difference / .15))
-            x = self._camera_cursor_x + delta
-            if not .08 * width < x < .92 * width:
-                current = self.read_position()
-                self.prepare_input()
-                continue
-            self.executor.interaction.move(x, height / 2)
-            self._camera_cursor_x = x
-            self.sleep(.25)
+            self.turn_camera(max(-100, min(100, difference / .1)))
         raise RuntimeError('未能将飞行视角转向目标矿点，已停止。')
 
     def flight_hop(self, duration):
@@ -927,22 +1043,21 @@ class ScarletthornTask(BaseWWTask):
                 return current
             if previous_distance is not None and distance >= previous_distance - 2:
                 raise RuntimeError('飞行后未检测到向目标矿点靠近，已停止，避免重复前进。')
-            if distance <= 25:
+            if distance <= 30:
                 return current
             if index == 3 or distance > 150:
                 raise RuntimeError('目标矿点超出已验证的飞行范围，已停止。')
             current = self.align_flight_heading(target)
             distance = hypot(target.x - current.x, target.y - current.y)
-            if distance <= 25:
+            if distance <= 30:
                 return current
             previous_distance = distance
-            self.flight_hop(min(1.8, max(.2, (distance - 8) / 40)))
+            self.flight_hop(min(1.3, max(.2, (distance - 15) / 40)))
 
     def return_to_safe_beacon(self):
+        self.leave_overlays()
         self.prepare_input()
-        self.close_inventory_if_open()
-        if self.in_team_and_world():
-            self.send_key('m', down_time=.2, after_sleep=.5)
+        self.send_key('m', down_time=.2, after_sleep=.5)
         if self.route_anchor(self.frame) is None:
             raise RuntimeError('未能确认返程地图，无法返回信标，未判定本轮完成。')
         beacon, names = self._safe_beacon
@@ -966,9 +1081,18 @@ class ScarletthornTask(BaseWWTask):
                 self.reset_to_start()
                 self.verify_start_state()
             counter = ScarletthornReceipts()
+            inventory_before = getattr(self, '_last_inventory_count', None) if self._tracked_target is not None else None
+            if self._tracked_target is not None and type(inventory_before) is not int:
+                raise RuntimeError('未能确认采集前的红针晶簇库存，已停止。')
+            if inventory_before is not None:
+                (Path(self.artifact_directory) / 'inventory-before.json').write_text(
+                    json.dumps({'scarletthorn': inventory_before}), encoding='utf-8')
             self.info_set('已确认红针晶簇', 0)
             target = self._tracked_target or Point(886, 713)
-            known_enrichment = self._tracked_target and hypot(target.x - 1208, target.y - 966) <= 12
+            # The cart marks an area, not an individual deposit. Reuse the same
+            # recorded coastal envelope used by retry recovery, then visit its
+            # verified ore coordinates instead of chasing a shifted cart center.
+            known_enrichment = self._tracked_target and hypot(target.x - 1208, target.y - 966) <= 45
             if known_enrichment:
                 self._safe_beacon = (Point(1128, 975), ('小型信标', '荒石高地'))
                 target = Point(1224, 950)
@@ -977,17 +1101,24 @@ class ScarletthornTask(BaseWWTask):
                 current = self.walk_to_reference(target, tolerance=18)
             self._visual_target = target
             self.select_mining_character()
-            self.find_and_approach_ore(target, position=current)
-            self.next_frame()
             folder = Path(self.artifact_directory)
-            cv2.imwrite(str(folder / 'arrival-world.png'), self.frame)
-            (folder / 'arrival.json').write_text(json.dumps(
-                {'position': [current.x, current.y], 'target': [target.x, target.y]}), encoding='utf-8')
             expected = 1 if self._tracked_target else 2
             if known_enrichment:
                 expected = 3
-            self.select_mining_character()
-            self.mine_visible_nodes(counter, expected=expected)
+            mining_error = None
+            try:
+                self.find_and_approach_ore(target, position=current)
+                self.next_frame()
+                cv2.imwrite(str(folder / 'arrival-world.png'), self.frame)
+                (folder / 'arrival.json').write_text(json.dumps(
+                    {'coarse_position_before_search': [current.x, current.y],
+                     'target': [target.x, target.y]}), encoding='utf-8')
+                self.select_mining_character()
+                self.gather_visible_region(counter, expected, target)
+            except MiningResultUnconfirmed as error:
+                if inventory_before is None:
+                    raise
+                mining_error = error
             self.info_set('已确认红针晶簇', counter.total)
             if self._tracked_target is None:
                 self._visual_target = Point(896, 714)
@@ -998,11 +1129,37 @@ class ScarletthornTask(BaseWWTask):
                 self.info_set('已确认红针晶簇', counter.total)
                 if counter.total < 3:
                     raise RuntimeError('未能确认获得3份红针晶簇，已停止，未判定为采集完成。')
+            inventory_after = None
+            confirmed = counter.total
+            required = expected if getattr(self, 'config', {}).get('必须采满目标数量', False) else 0
+            if inventory_before is not None:
+                self.info_set('当前步骤', '核对采集后的红针晶簇库存')
+                inventory_after = self.open_scarletthorn_tracking_from_bag(open_tracking=False)
+                (folder / 'inventory-result.json').write_text(json.dumps({
+                    'before': inventory_before, 'after': inventory_after,
+                    'increase': inventory_after - inventory_before,
+                    'expected': expected, 'receipt_confirmed': counter.total,
+                    'target_met': inventory_after - inventory_before >= expected,
+                    'required': required,
+                }), encoding='utf-8')
+                self.info_set('已确认红针晶簇', max(0, inventory_after - inventory_before))
+                try:
+                    confirmed = inventory_gain(inventory_before, inventory_after, required)
+                except RuntimeError as error:
+                    if mining_error is not None:
+                        raise error from mining_error
+                    raise
             if self._safe_beacon is not None:
                 self._return_attempted = True
                 self.return_to_safe_beacon()
+            self.info_set('当前步骤', f'本轮结束，实际新增{confirmed}份红针晶簇'
+                          if confirmed else '本轮搜索结束，未确认新增红针晶簇（0份）')
             (folder / 'result.json').write_text(json.dumps(
-                {'confirmed_scarletthorn': counter.total,
+                {'confirmed_scarletthorn': confirmed, 'receipt_confirmed': counter.total,
+                 'inventory_before': inventory_before, 'inventory_after': inventory_after,
+                 'status': 'collected' if confirmed else 'no_new_material',
+                 'full_batch': confirmed >= expected,
+                 'search_note': str(mining_error) if mining_error else None,
                  'mode': 'tracked-area-batch' if self._tracked_target else 'western-camp-three'}), encoding='utf-8')
             failed = False
         except BaseException as error:

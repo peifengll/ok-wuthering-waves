@@ -19,12 +19,39 @@ FIXTURES = Path(__file__).resolve().parent / 'images/gathering'
 
 
 class TestScarletthornRouteTask(unittest.TestCase):
+    def test_empty_remaining_area_reports_zero_without_claiming_material_collected(self):
+        from src.task.gathering.route_task import MiningResultUnconfirmed
+        def no_nodes(*args, **kwargs):
+            raise MiningResultUnconfirmed('no visible remaining nodes')
+        with tempfile.TemporaryDirectory() as directory:
+            task = SimpleNamespace(_start_ready=True, _tracked_target=Point(1208, 966),
+                _last_inventory_count=18, config={}, artifact_directory=directory,
+                frame=cv2.imread(str(FIXTURES / 'scarletthorn-world-720.png')),
+                info_set=lambda *args: None, fly_to_reference=lambda point, **kwargs: point,
+                select_mining_character=lambda: None, find_and_approach_ore=no_nodes,
+                open_scarletthorn_tracking_from_bag=lambda **kwargs: 18,
+                return_to_safe_beacon=lambda: None, log_warning=lambda _: None,
+                executor=SimpleNamespace(interaction=SimpleNamespace(
+                    send_key_up=lambda key: None, mouse_up=lambda key: None)))
+            Task.run(task)
+            result = json.loads((Path(directory) / 'result.json').read_text())
+            self.assertEqual(0, result['confirmed_scarletthorn'])
+            self.assertEqual('no_new_material', result['status'])
+            self.assertFalse(result['full_batch'])
+            task._start_ready = True
+            task.config = {'必须采满目标数量': True}
+            task.artifact_directory = str(Path(directory) / 'strict')
+            Path(task.artifact_directory).mkdir()
+            with self.assertRaisesRegex(RuntimeError, '库存'):
+                Task.run(task)
+            self.assertFalse((Path(task.artifact_directory) / 'result.json').exists())
+
     def test_user_stop_only_releases_inputs_without_beacon_return(self):
         events = []
         def stopped(*args, **kwargs):
             raise TaskDisabledException()
         with tempfile.TemporaryDirectory() as directory:
-            task = SimpleNamespace(_start_ready=True, _tracked_target=Point(1208, 966),
+            task = SimpleNamespace(_start_ready=True, _tracked_target=Point(1240, 973), _last_inventory_count=13, open_scarletthorn_tracking_from_bag=lambda **kwargs: 16,
                 artifact_directory=directory, info_set=lambda *args: None,
                 fly_to_reference=stopped, return_to_safe_beacon=lambda: events.append('return'),
                 executor=SimpleNamespace(interaction=SimpleNamespace(
@@ -54,7 +81,7 @@ class TestScarletthornRouteTask(unittest.TestCase):
             events.append(('ocr', tuple(texts)))
             return texts
         frame = cv2.imread(str(FIXTURES.parents[2] / 'ok_templates/scarletthorn-nodes-close.png'))
-        task = SimpleNamespace(frame=frame, next_frame=lambda: None, defend_if_needed=lambda: False,
+        task = SimpleNamespace(frame=frame, next_frame=lambda: None, leave_wall_if_climbing=lambda: False, defend_if_needed=lambda: False,
             prepare_input=lambda: None, send_key=lambda *args, **kwargs: None,
             in_team_and_world=lambda: True,
             sleep=lambda duration: events.append(('wait', duration)),
@@ -183,12 +210,12 @@ class TestScarletthornRouteTask(unittest.TestCase):
             counter.observe(['红针晶簇×1'] * expected)
             return counter.finish_window()
         with tempfile.TemporaryDirectory() as directory:
-            task = SimpleNamespace(_start_ready=True, _tracked_target=Point(1208, 966),
+            task = SimpleNamespace(_start_ready=True, _tracked_target=Point(1240, 973), _last_inventory_count=13, open_scarletthorn_tracking_from_bag=lambda **kwargs: 16,
                 artifact_directory=directory, frame=cv2.imread(str(FIXTURES / 'scarletthorn-world-720.png')),
                 info_set=lambda *args: None,
                 walk_to_reference=lambda point, **kwargs: visits.append(point) or point,
                 fly_to_reference=lambda point, **kwargs: visits.append(point) or point,
-                next_frame=lambda: None, defend_if_needed=lambda: False, mine_visible_nodes=mine, find_and_approach_ore=lambda target, **kwargs: None, select_mining_character=lambda: None, return_to_safe_beacon=lambda: None,
+                next_frame=lambda: None, leave_wall_if_climbing=lambda: False, defend_if_needed=lambda: False, mine_visible_nodes=mine, gather_visible_region=lambda counter, expected, target: Task.gather_visible_region(task, counter, expected, target), find_and_approach_ore=lambda target, **kwargs: None, select_mining_character=lambda: None, return_to_safe_beacon=lambda: None,
                 executor=SimpleNamespace(interaction=SimpleNamespace(
                     send_key_up=lambda key: None, mouse_up=lambda key: None)),
                 log_warning=lambda text: None)
@@ -197,6 +224,22 @@ class TestScarletthornRouteTask(unittest.TestCase):
             self.assertEqual(3, result['confirmed_scarletthorn'])
             self.assertNotIn(Point(1208, 966), visits)
             self.assertEqual([Point(1224, 950)], visits)
+            self.assertEqual((13, 16), (result['inventory_before'], result['inventory_after']))
+            # A short toast peak is insufficient evidence of failure when the
+            # independently read material inventory proves three new items.
+            from src.task.gathering.route_task import MiningResultUnconfirmed
+            def short_toast(counter, expected):
+                counter.start_window([])
+                counter.observe(['红针晶簇×1'] * 2)
+                counter.finish_window()
+                raise MiningResultUnconfirmed('toast missed the third receipt')
+            task.mine_visible_nodes = short_toast
+            task._start_ready = True
+            task.artifact_directory = str(Path(directory) / 'inventory-proof')
+            Path(task.artifact_directory).mkdir()
+            Task.run(task)
+            proof = json.loads((Path(task.artifact_directory) / 'result.json').read_text())
+            self.assertEqual((3, 2), (proof['confirmed_scarletthorn'], proof['receipt_confirmed']))
 
     def test_western_route_requires_receipts_from_both_stops(self):
         visits, releases, infos = [], [], []
@@ -209,7 +252,7 @@ class TestScarletthornRouteTask(unittest.TestCase):
                 artifact_directory=directory, frame=cv2.imread(str(FIXTURES / 'scarletthorn-world-720.png')),
                 info_set=lambda name, value: infos.append(value),
                 walk_to_reference=lambda point, **kwargs: visits.append(point) or point,
-                next_frame=lambda: None, defend_if_needed=lambda: False, mine_visible_nodes=mine, find_and_approach_ore=lambda target, **kwargs: None, select_mining_character=lambda: None, return_to_safe_beacon=lambda: None,
+                next_frame=lambda: None, leave_wall_if_climbing=lambda: False, defend_if_needed=lambda: False, mine_visible_nodes=mine, gather_visible_region=lambda counter, expected, target: Task.gather_visible_region(task, counter, expected, target), find_and_approach_ore=lambda target, **kwargs: None, select_mining_character=lambda: None, return_to_safe_beacon=lambda: None,
                 executor=SimpleNamespace(interaction=SimpleNamespace(
                     send_key_up=lambda key: releases.append(key),
                     mouse_up=lambda key: releases.append(key))), log_warning=lambda text: None)
@@ -218,7 +261,7 @@ class TestScarletthornRouteTask(unittest.TestCase):
             self.assertEqual(3, result['confirmed_scarletthorn'])
             self.assertEqual('western-camp-three', result['mode'])
             self.assertEqual(2, len(visits))
-            self.assertEqual([0, 2, 3], infos)
+            self.assertEqual([0, 2, 3], [value for value in infos if type(value) is int])
             self.assertFalse(task._start_ready)
             self.assertEqual({'w', 'a', 's', 'd', 't', 'space', 'left', 'middle', 'right'}, set(releases))
 
@@ -227,11 +270,11 @@ class TestScarletthornRouteTask(unittest.TestCase):
         def fail(*args, **kwargs):
             raise RuntimeError('No confirmed loot')
         with tempfile.TemporaryDirectory() as directory:
-            task = SimpleNamespace(_start_ready=True, _tracked_target=Point(1210, 965),
+            task = SimpleNamespace(_start_ready=True, _tracked_target=Point(1210, 965), _last_inventory_count=13, open_scarletthorn_tracking_from_bag=lambda **kwargs: 16,
                 artifact_directory=directory, frame=cv2.imread(str(FIXTURES / 'scarletthorn-world-720.png')),
                 info_set=lambda *args: None, walk_to_reference=lambda point, **kwargs: point,
                 fly_to_reference=lambda point, **kwargs: point,
-                next_frame=lambda: None, defend_if_needed=lambda: False, mine_visible_nodes=fail, find_and_approach_ore=lambda target, **kwargs: None, select_mining_character=lambda: None, return_to_safe_beacon=lambda: None,
+                next_frame=lambda: None, leave_wall_if_climbing=lambda: False, defend_if_needed=lambda: False, mine_visible_nodes=fail, gather_visible_region=lambda counter, expected, target: Task.gather_visible_region(task, counter, expected, target), find_and_approach_ore=lambda target, **kwargs: None, select_mining_character=lambda: None, return_to_safe_beacon=lambda: None,
                 executor=SimpleNamespace(interaction=SimpleNamespace(
                     send_key_up=lambda key: releases.append(key),
                     mouse_up=lambda key: releases.append(key))), log_warning=lambda text: None)
@@ -255,13 +298,13 @@ class TestScarletthornRouteTask(unittest.TestCase):
             raise return_error
 
         with tempfile.TemporaryDirectory() as directory:
-            task = SimpleNamespace(_start_ready=True, _tracked_target=Point(1208, 966),
+            task = SimpleNamespace(_start_ready=True, _tracked_target=Point(1208, 966), _last_inventory_count=13, open_scarletthorn_tracking_from_bag=lambda **kwargs: 16,
                 artifact_directory=directory,
                 frame=cv2.imread(str(FIXTURES / 'scarletthorn-world-720.png')),
                 info_set=lambda name, value: totals.append(value),
                 fly_to_reference=lambda point, **kwargs: point,
-                next_frame=lambda: None, find_and_approach_ore=lambda target, **kwargs: None,
-                select_mining_character=lambda: None, mine_visible_nodes=mine,
+                next_frame=lambda: None, leave_wall_if_climbing=lambda: False, find_and_approach_ore=lambda target, **kwargs: None,
+                select_mining_character=lambda: None, mine_visible_nodes=mine, gather_visible_region=lambda counter, expected, target: Task.gather_visible_region(task, counter, expected, target),
                 return_to_safe_beacon=fail_return,
                 in_team_and_world=lambda: False, route_anchor=lambda frame: None,
                 executor=SimpleNamespace(interaction=SimpleNamespace(
@@ -273,7 +316,8 @@ class TestScarletthornRouteTask(unittest.TestCase):
                 Task.run(task)
 
             self.assertIs(return_error, caught.exception)
-            self.assertEqual([0, 3], totals)
+            self.assertEqual(3, [value for value in totals if type(value) is int][-1])
+            self.assertIn(0, totals)
             self.assertEqual(['return'], returns)
             self.assertFalse((Path(directory) / 'result.json').exists())
             self.assertFalse(task._start_ready)
@@ -282,7 +326,7 @@ class TestScarletthornRouteTask(unittest.TestCase):
     def test_no_receipt_stops_after_twelve_normal_and_two_heavy_attacks(self):
         attacks, keys = [], []
         frame = cv2.imread(str(FIXTURES.parents[2] / 'ok_templates/scarletthorn-nodes-close.png'))
-        task = SimpleNamespace(frame=frame, next_frame=lambda: None, defend_if_needed=lambda: False,
+        task = SimpleNamespace(frame=frame, next_frame=lambda: None, leave_wall_if_climbing=lambda: False, defend_if_needed=lambda: False,
             prepare_input=lambda: None, send_key=lambda key, **kwargs: keys.append(key),
             in_team_and_world=lambda: True, sleep=lambda duration: None,
             loot_texts=lambda: [], log_info=lambda message: None,
@@ -299,7 +343,7 @@ class TestScarletthornRouteTask(unittest.TestCase):
     def test_old_receipts_timeout_without_attacking(self):
         attacks, waits = [], []
         frame = cv2.imread(str(FIXTURES.parents[2] / 'ok_templates/scarletthorn-nodes-close.png'))
-        task = SimpleNamespace(frame=frame, next_frame=lambda: None, defend_if_needed=lambda: False,
+        task = SimpleNamespace(frame=frame, next_frame=lambda: None, leave_wall_if_climbing=lambda: False, defend_if_needed=lambda: False,
             loot_texts=lambda: ['红针晶簇'], sleep=lambda duration: waits.append(duration),
             click=lambda **kwargs: attacks.append('attack'),
             screenshot=lambda *args, **kwargs: None)
@@ -319,7 +363,7 @@ class TestScarletthornRouteTask(unittest.TestCase):
 
     def test_absent_ore_stops_without_attacking_or_claiming_depletion(self):
         task = SimpleNamespace(frame=cv2.imread(str(FIXTURES / 'scarletthorn-ore-collected.png')),
-                               next_frame=lambda: None, defend_if_needed=lambda: False, screenshot=lambda *args, **kwargs: None)
+                               next_frame=lambda: None, leave_wall_if_climbing=lambda: False, defend_if_needed=lambda: False, screenshot=lambda *args, **kwargs: None)
         with self.assertRaisesRegex(RuntimeError, '未能确认.*矿点'):
             Task.mine_visible_nodes(task, ScarletthornReceipts(), expected=2)
 
@@ -327,7 +371,7 @@ class TestScarletthornRouteTask(unittest.TestCase):
         attacks = []
         frame = cv2.imread(str(FIXTURES.parents[2] / 'ok_templates/scarletthorn-nodes-close.png'))
         readings = iter([[], ['红针晶簇×1', '红针晶簇×1']])
-        task = SimpleNamespace(frame=frame, next_frame=lambda: None, defend_if_needed=lambda: False,
+        task = SimpleNamespace(frame=frame, next_frame=lambda: None, leave_wall_if_climbing=lambda: False, defend_if_needed=lambda: False,
             prepare_input=lambda: None, send_key=lambda *args, **kwargs: None,
             in_team_and_world=lambda: True, sleep=lambda duration: None,
             loot_texts=lambda: next(readings), log_info=lambda message: None,
@@ -342,6 +386,7 @@ class TestScarletthornRouteTask(unittest.TestCase):
         actions = []
         task = SimpleNamespace(frame=None, prepare_input=lambda: None,
             route_anchor=lambda frame: (Box(700, 600, 150, 150), (720, 810)),
+            map_registration=lambda frame: SimpleNamespace(to_screen=lambda point: (point[0] - 20, point[1] - 210)),
             click_relative=lambda *args, **kwargs: actions.append('select'),
             box_of_screen=lambda *args: None,
             ocr=lambda **kwargs: [SimpleNamespace(name='小型信标 瑝珑 荒石高地 望向别处')],
@@ -355,6 +400,7 @@ class TestScarletthornRouteTask(unittest.TestCase):
         selected, actions = [], []
         task = SimpleNamespace(frame=None, prepare_input=lambda: None,
             route_anchor=lambda frame: (Box(700, 600, 150, 150), (720, 810)),
+            map_registration=lambda frame: SimpleNamespace(to_screen=lambda point: (point[0] - 20, point[1] - 210)),
             click_relative=lambda x, y, **kwargs: selected.append((x, y)),
             box_of_screen=lambda *args: None,
             ocr=lambda **kwargs: [SimpleNamespace(name='小型信标'),

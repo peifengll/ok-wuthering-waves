@@ -2435,6 +2435,12 @@
       "file_name": "scarletthorn-map-tracking-selected-1080.png",
       "width": 1920,
       "height": 1080
+    },
+    {
+      "id": 321,
+      "file_name": "scarletthorn-map-tracking-basket-1080.png",
+      "width": 1920,
+      "height": 1080
     }
   ],
   "annotations": [
@@ -7005,6 +7011,19 @@
       ],
       "area": 4464.0,
       "iscrowd": 0
+    },
+    {
+      "id": 489,
+      "image_id": 321,
+      "category_id": 327,
+      "bbox": [
+        935.0,
+        528.0,
+        50.0,
+        40.0
+      ],
+      "area": 2000.0,
+      "iscrowd": 0
     }
   ],
   "categories": [
@@ -8626,6 +8645,11 @@
     {
       "id": 326,
       "name": "scarletthorn_map_tracking_selected_1080",
+      "supercategory": ""
+    },
+    {
+      "id": 327,
+      "name": "scarletthorn_map_tracking_basket_1080",
       "supercategory": ""
     }
   ]

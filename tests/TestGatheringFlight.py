@@ -40,7 +40,7 @@ class TestGatheringFlight(unittest.TestCase):
                                send_key=key, wait_feature=wait_feature, mining_attack=lambda *args, **kwargs: click(),
                                screenshot=lambda *args, **kwargs: None, frame=None,
                                verify_stationary_after_flight=stationary,
-                               next_frame=lambda: None, defend_if_needed=lambda: False,
+                               next_frame=lambda: None, leave_wall_if_climbing=lambda: False, defend_if_needed=lambda: False,
                                sleep=lambda duration: None, wait_until=wait_until), state
 
     def test_restored_tool_during_moving_boost_does_not_finish_flight(self):
@@ -86,22 +86,21 @@ class TestGatheringFlight(unittest.TestCase):
         task = SimpleNamespace(defend_if_needed=lambda: False, read_position=lambda: next(positions), sleep=lambda _: None)
         self.assertEqual(Point(100.5, 101), Task.verify_stationary_after_flight(task))
 
-    def test_camera_turns_with_small_deltas_and_resets_cursor_only_on_map(self):
+    def test_camera_turns_with_relative_deltas_without_repeated_cursor_map_resets(self):
         state = {'heading': 200, 'x': 640, 'map_resets': 0, 'moves': []}
         def read_position():
             state['x'] = task._camera_cursor_x = 640
             state['map_resets'] += 1
             return Point(0, 0)
-        def move(x, y):
-            delta = x - state['x']
+        def turn(delta):
             self.assertLessEqual(abs(delta), 100)
             state['moves'].append(delta)
-            state['heading'] = (state['heading'] + delta * .15) % 360
-            state['x'] = x
+            state['heading'] = (state['heading'] + delta * .1) % 360
         task = SimpleNamespace(frame=np.zeros((720, 1280, 3), dtype=np.uint8),
             read_position=read_position, defend_if_needed=lambda: False, prepare_input=lambda: None,
+            turn_camera=turn, leave_wall_if_climbing=lambda: False,
             send_key=lambda *args, **kwargs: None, heading=lambda _: state['heading'],
-            sleep=lambda _: None, executor=SimpleNamespace(interaction=SimpleNamespace(move=move)))
+            sleep=lambda _: None)
         Task.align_flight_heading(task, Point(10, 0))
         self.assertLessEqual(abs((state['heading'] + 180) % 360 - 180), 15)
-        self.assertGreater(state['map_resets'], 1)
+        self.assertEqual(2, state['map_resets'])
