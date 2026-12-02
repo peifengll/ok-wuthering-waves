@@ -79,6 +79,34 @@ class TestGatheringOreVision(unittest.TestCase):
                     frame, (width, height), interpolation=cv2.INTER_CUBIC)
                 self.assertEqual([], find_visible_ore(capture))
 
+    def test_grass_cut_by_the_hud_mask_cannot_supply_a_complete_crystal_shape(self):
+        import numpy as np
+
+        # Real pre-attack crop; both the top and right candidate edges were
+        # manufactured by the HUD mask. Pixels outside those edges are retained.
+        crop = self.image(FIXTURES / 'scarletthorn-hud-clipped-grass.png')
+        self.assertEqual((330, 270, 3), crop.shape)
+        frame = np.zeros((1080, 1920, 3), np.uint8)
+        frame[180:510, 1470:1740] = crop
+        for size in ((1920, 1080), (1280, 720)):
+            with self.subTest(size=size):
+                capture = frame if size[0] == 1920 else cv2.resize(
+                    frame, size, interpolation=cv2.INTER_CUBIC)
+                self.assertEqual([], find_visible_ore(capture))
+
+    def test_complete_real_crystal_adjacent_to_mask_edges_is_still_visible(self):
+        import numpy as np
+
+        source = self.image(ROOT / 'ok_templates/scarletthorn-node-visible.png')
+        # Synthetic placement of an unedited real ore patch. The complete pink
+        # silhouette touches y=160/x=90 without continuing beyond either mask.
+        patch = source[180:420, 200:370]
+        for x, y in ((200, 114), (52, 180), (52, 114)):
+            with self.subTest(position=(x, y)):
+                frame = np.zeros((720, 1280, 3), np.uint8)
+                frame[y:y + 240, x:x + 170] = patch
+                self.assertEqual(1, len(find_visible_ore(frame)))
+
     def test_boxes_use_the_input_frame_coordinate_space(self):
         frame = self.image(ROOT / 'ok_templates/scarletthorn-node-visible.png')
         large = cv2.resize(frame, (1920, 1080), interpolation=cv2.INTER_CUBIC)

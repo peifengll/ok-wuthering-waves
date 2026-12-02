@@ -4,6 +4,7 @@ import asyncio
 from math import ceil, isfinite
 from time import monotonic
 
+from ok import TaskDisabledException
 from ok.device.interaction_methods.browser import BrowserInteraction
 
 
@@ -15,8 +16,12 @@ _FRAME_METADATA = """() => {
 }"""
 
 
-def ensure_cloud_frames_advance(task, timeout=1.0) -> bool:
-    """Require two advancing timestamps from one source; never activate a window."""
+def ensure_cloud_frames_advance(task, timeout=3.5) -> bool:
+    """Require one advancing pair, allowing low-FPS static inventory screens.
+
+    The deadline is shared across reads, waits and source changes. A dynamic
+    stream still returns after its first 0.1-second advancing observation.
+    """
     interaction = task.executor.interaction
     if (not isinstance(interaction, BrowserInteraction) or not task.is_browser()
             or interaction.capture.capture_mode != 'webrtc'):
@@ -25,7 +30,7 @@ def ensure_cloud_frames_advance(task, timeout=1.0) -> bool:
         raise ValueError('Frame freshness timeout must be greater than zero and at most 5 seconds')
     capture = interaction.capture
     previous = None
-    attempts = min(10, ceil(timeout / 0.1) + 1)
+    attempts = ceil(timeout / 0.1) + 1
     deadline = monotonic() + timeout
     for index in range(attempts):
         remaining = deadline - monotonic()
@@ -40,10 +45,14 @@ def ensure_cloud_frames_advance(task, timeout=1.0) -> bool:
         operation = read_metadata()
         try:
             sample = capture.run_in_loop(operation)
+        except TaskDisabledException:
+            raise
         except Exception as error:
             raise RuntimeError('Could not read cloud frame metadata') from error
         finally:
             operation.close()
+        if isinstance(sample, TaskDisabledException):
+            raise sample
         if isinstance(sample, Exception):
             raise RuntimeError('Could not read cloud frame metadata') from sample
         if monotonic() >= deadline:

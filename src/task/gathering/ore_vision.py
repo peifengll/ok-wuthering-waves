@@ -27,23 +27,35 @@ def find_visible_ore(frame) -> list[Box]:
     image = frame if (width, height) == (1280, 720) else cv2.resize(
         frame, (1280, 720), interpolation=cv2.INTER_CUBIC)
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    pink = cv2.inRange(hsv, (0, 55, 145), (17, 220, 255))
+    raw_pink = cv2.inRange(hsv, (0, 55, 145), (17, 220, 255))
     # Exclude minimap/top HUD, portraits, pickup toast and combat buttons.
-    pink[:160] = 0
-    pink[580:] = 0
-    pink[:, :90] = 0
-    pink[:, 1200:] = 0
-    pink[:385, 1140:] = 0
+    allowed = np.full(raw_pink.shape, 255, np.uint8)
+    allowed[:160] = 0
+    allowed[580:] = 0
+    allowed[:, :90] = 0
+    allowed[:, 1200:] = 0
+    allowed[:385, 1140:] = 0
+    pink = cv2.bitwise_and(raw_pink, allowed)
+    outside = cv2.bitwise_and(raw_pink, cv2.bitwise_not(allowed))
+    crossing = ((pink > 0)
+                & (cv2.dilate(outside, np.ones((3, 3), np.uint8)) > 0))
     # Join adjacent bright crystal facets, keeping separate nearby deposits.
     clusters = cv2.morphologyEx(pink, cv2.MORPH_CLOSE, np.ones((17, 17), np.uint8))
-    _, _, stats, _ = cv2.connectedComponentsWithStats(clusters)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(clusters)
     candidates = []
     scale = width / 1280
-    for x, y, w, h, _ in stats[1:]:
+    for label, (x, y, w, h, _) in enumerate(stats[1:], 1):
         if not (25 <= w <= 250 and 35 <= h <= 290):
             continue
         pink_count = cv2.countNonZero(pink[y:y + h, x:x + w])
         if pink_count < 250:
+            continue
+        # A HUD cut can manufacture a compact shape from a broad warm field.
+        # Reject a cut bounding edge only when the same color continues outside.
+        # Internal notch contact alone must not discard a complete nearby ore.
+        boundary_contact = crossing[y:y + h, x:x + w] & (labels[y:y + h, x:x + w] == label)
+        boundary_contact[1:-1, 1:-1] = False
+        if np.count_nonzero(boundary_contact) >= 3:
             continue
         # Sunset clouds can share the pink hue and sit above dark blue rock.
         # Require the observed crystal facets' internal edges, rather than a

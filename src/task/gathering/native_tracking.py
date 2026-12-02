@@ -6,7 +6,7 @@ marker, button, or notice never establishes resource depletion.
 """
 
 from dataclasses import dataclass, replace
-from math import isfinite
+from math import hypot, isfinite
 from typing import Callable, Literal
 
 import cv2
@@ -133,8 +133,25 @@ def _click(task, box):
 
 
 def _track_from_here(task):
+    from .minimap_tracking import MinimapTrackingError, read_minimap_tracking
+
+    previous = None
     for _ in range(5):
         task.next_frame()
+        if task.in_team_and_world():
+            try:
+                current = read_minimap_tracking(task, task.frame)
+            except MinimapTrackingError as error:
+                if error.__cause__ is not None:
+                    raise  # Invalid capture/templates are not uncertain pixels.
+                previous = None  # Uncertain pixels do not establish arrival.
+            else:
+                if (previous is not None and hypot(current.cart[0] - previous.cart[0],
+                                                   current.cart[1] - previous.cart[1]) <= 8):
+                    return Selection('arrived', (_TITLE_TEXT, '从当前位置追踪', '大世界两帧稳定矿车'))
+                previous = current
+        else:
+            previous = None
         boxes = task.ocr(frame=_reference(task.frame), box=_PANEL)
         titles = [_text(box) for box in boxes if _inside(box, _TITLE)
                   and _text(box).endswith('富集区域')]

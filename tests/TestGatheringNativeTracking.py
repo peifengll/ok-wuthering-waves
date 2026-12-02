@@ -2,8 +2,10 @@
 
 from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace
 import logging
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -62,6 +64,24 @@ class TrackingTask:
     map_registration = route_anchor
 
 
+class CancelToWorldTask(TrackingTask):
+    """The verified closer-location dialog closes directly into the world."""
+
+    def __init__(self):
+        super().__init__(dialog='当前位置更接近目标点，是否确认使用快速旅行')
+
+    def ocr(self, *, frame, box):
+        rows = super().ocr(frame=frame, box=box)
+        if self.phase == 'dialog':
+            rows.append(Box(500, 670, 200, 60, name='取消'))
+        return rows
+
+    def click_relative(self, x, y, **kwargs):
+        if self.phase == 'dialog':
+            assert x < .4, 'The closer-location prompt must be cancelled.'
+        return super().click_relative(x, y, **kwargs)
+
+
 class TestGatheringNativeTracking(unittest.TestCase):
     def test_module_and_selected_panel_are_available_without_terrain(self):
         result = module().inspect_selected_resource(TrackingTask())
@@ -99,6 +119,51 @@ class TestGatheringNativeTracking(unittest.TestCase):
         self.assertEqual('already_tracked', module().travel_selected_resource(task).status)
         self.assertTrue(task.assert_cancel)
         self.assertEqual(3, sum(e[0] == 'click' for e in task.events))
+
+    def test_cancelled_closer_dialog_can_return_directly_to_world_with_two_stable_carts(self):
+        task = CancelToWorldTask()
+        carts = iter(((165., 110.), (166., 111.)))
+        def read(parent, frame):
+            self.assertIs(task, parent)
+            self.assertEqual('world', parent.phase)
+            cart = next(carts)
+            parent.events.append(('minimap', cart))
+            return SimpleNamespace(cart=cart)
+
+        with patch('src.task.gathering.minimap_tracking.read_minimap_tracking', side_effect=read) as reader:
+            result = module().travel_selected_resource(task)
+
+        self.assertEqual('arrived', result.status)
+        self.assertEqual(2, reader.call_count)
+        self.assertEqual(2, sum(e[0] == 'click' for e in task.events))
+        self.assertNotIn(('wait', 45), task.events)  # No new teleport was accepted.
+
+    def test_world_without_confirmed_stable_cart_never_counts_as_arrival(self):
+        from src.task.gathering.minimap_tracking import MinimapTrackingError
+        for observations in (
+                [MinimapTrackingError('矿车未确认')] * 5,
+                [SimpleNamespace(cart=(100 + index * 20., 110.)) for index in range(5)]):
+            with self.subTest(observations=observations):
+                task = CancelToWorldTask()
+                with patch('src.task.gathering.minimap_tracking.read_minimap_tracking',
+                           side_effect=observations) as reader:
+                    with self.assertRaisesRegex(RuntimeError, '未能确认红针追踪'):
+                        module().travel_selected_resource(task)
+                self.assertEqual(5, reader.call_count)
+                self.assertEqual(2, sum(e[0] == 'click' for e in task.events))
+
+    def test_closer_world_confirmation_does_not_swallow_failure_or_cancel(self):
+        from src.task.gathering.minimap_tracking import MinimapTrackingError
+        template_error = MinimapTrackingError('小地图模板不可用')
+        template_error.__cause__ = ValueError('missing template')
+        for error in (RuntimeError('capture failed'), TaskDisabledException('stopped'), template_error):
+            with self.subTest(error=type(error)):
+                task = CancelToWorldTask()
+                with patch('src.task.gathering.minimap_tracking.read_minimap_tracking', side_effect=error):
+                    with self.assertRaises(type(error)) as caught:
+                        module().travel_selected_resource(task)
+                self.assertIs(error, caught.exception)
+                self.assertEqual(2, sum(e[0] == 'click' for e in task.events))
 
     def test_already_tracked_is_not_arrival_and_does_not_click(self):
         for button in ('已追踪', '取消追踪'):

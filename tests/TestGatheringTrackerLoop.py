@@ -87,6 +87,21 @@ class TestGatheringTrackerLoop(unittest.TestCase):
     def result(folder, name='result.json'):
         return json.loads((Path(folder) / name).read_text(encoding='utf-8'))
 
+    def test_stopped_ground_approach_allows_inventory_check_without_more_movement(self):
+        from src.task.gathering.tracked_flight import GroundApproachBlocked
+        with tempfile.TemporaryDirectory() as folder:
+            task = TrackerFake(folder, areas=('A', 'A'), stocks=(18, 18),
+                               next_selections=('travel_available',))
+            task.collect_tracked_area = lambda counter: Task.collect_tracked_area(task, counter)
+            with patch('src.task.gathering.tracked_flight.approach_distant_tracker',
+                       side_effect=GroundApproachBlocked('起飞前仍被岩壁阻挡')), \
+                    patch('src.task.gathering.minimap_tracking.approach_tracked_area') as walk:
+                self.run_tracker(task)
+            walk.assert_not_called()
+            result = self.result(folder)
+            self.assertEqual(('partial', 0), (result['status'], result['confirmed_scarletthorn']))
+            self.assertIn(('info', '附近搜索', '起飞前仍被岩壁阻挡'), task.events)
+
     def test_two_different_areas_then_explicit_refresh_end_uses_inventory_gain(self):
         with tempfile.TemporaryDirectory() as folder:
             task = TrackerFake(folder, areas=('A', 'B'), stocks=(10, 12, 15),

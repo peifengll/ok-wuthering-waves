@@ -1,8 +1,8 @@
 """Bounded short flights along the current game's relative resource direction.
 
 The caller must first select Scarletthorn tracking. No recorded terrain, world
-coordinates, route registration, or coast-bound flight helper is used. Map
-pixels bound a conservative step; they are not treated as a world-distance unit.
+coordinates, route registration, or coast-bound flight helper is used. HUD
+pixels bound each step; large-map and HUD distances are never mixed.
 """
 
 from dataclasses import dataclass
@@ -14,6 +14,10 @@ import numpy as np
 from ok import Box, TaskDisabledException
 
 from .map_vision import _reference_frame
+
+
+class GroundApproachBlocked(RuntimeError):
+    """A bounded ground manoeuvre ended before takeoff. Recheck the source."""
 
 
 @dataclass(frozen=True)
@@ -133,11 +137,20 @@ def _world_vector(task):
         raise RuntimeError('读取远距追踪前必须确认大世界。')
     task.prepare_input()
     task.send_key('m', down_time=.2, after_sleep=.7)
-    state = _wait_map_or_world(task, world_confirmations=2)
-    if state == 'world':
-        return None
-    if state != 'map':
-        raise RuntimeError('未能确认普通追踪地图，未盲按退出或起飞。')
+    def opened():
+        task.next_frame()
+        return _map_is_open(task)
+    # A delayed M may leave several valid world frames before the map arrives.
+    # Observe the entire opening window; never treat those first frames as a
+    # rejected key or send another toggle while it is still in flight.
+    if not task.wait_until(opened, time_out=3, raise_if_not_found=False):
+        task.next_frame()
+        if not _map_is_open(task):
+            if task.in_team_and_world():
+                task.next_frame()
+                if task.in_team_and_world():
+                    return None
+            raise RuntimeError('未能确认普通追踪地图，未盲按退出或起飞。')
     try:
         vector = read_map_relative(task, task.frame)
     except (TaskDisabledException, KeyboardInterrupt, SystemExit):
@@ -155,17 +168,41 @@ def _world_vector(task):
 
 
 def _align(task, bearing, deadline):
+    escaped_wall = False
+    reversed_time = 0.
+
+    def probe(key, duration):
+        nonlocal reversed_time
+        if key == 's' and reversed_time + duration > .5 + 1e-9:
+            raise GroundApproachBlocked('下墙后仍无法对准矿车，已停止后退和起飞。')
+        if task.wait_in_team_and_world(time_out=3) is not True:
+            raise RuntimeError('飞行转向前未能确认大世界，已停止。')
+        task.prepare_input()
+        if monotonic() >= deadline:
+            raise RuntimeError('远距追踪转向达到时限，已停止。')
+        task.send_key(key, down_time=duration, after_sleep=.35)
+        if key == 's':
+            reversed_time += duration
+
     for _ in range(12):
         if monotonic() >= deadline:
             raise RuntimeError('远距追踪转向达到时限，已停止。')
         if task.defend_if_needed():
             return False  # Combat changes the relative target; let minimap resample.
-        task.prepare_input()
-        task.send_key('w', down_time=.08, after_sleep=.35)
+        # Once W has touched a wall, never prime W against that wall again.
+        # Short reverse samples measure camera forward as character heading+180.
+        probe('s' if escaped_wall else 'w', .05 if escaped_wall else .08)
         if task.leave_wall_if_climbing():
-            return False
+            if escaped_wall:
+                raise GroundApproachBlocked('下墙后再次进入攀爬，已停止重复贴墙或起飞。')
+            escaped_wall = True
+            task.next_frame()
+            probe('s', .25)
         task.next_frame()
-        difference = (bearing - task.heading(task.frame) + 180) % 360 - 180
+        if not task.in_team_and_world() or task.is_climbing():
+            raise RuntimeError('后退或转向后仍未确认脱离攀爬，已停止起飞。')
+        forward = (task.heading(task.frame) + (180 if escaped_wall else 0)) % 360
+        difference = (bearing - forward + 180) % 360 - 180
         if abs(difference) <= 12:
             return True
         task.turn_camera(max(-100, min(100, difference / .1)))
@@ -173,6 +210,11 @@ def _align(task, bearing, deadline):
 
 
 def _hop(task, duration):
+    task.next_frame()
+    if not task.in_team_and_world() or task.is_climbing():
+        raise RuntimeError('起飞前未确认大世界或仍在攀爬，已停止。')
+    if not task.find_one('scarletthorn_flight_equipped', threshold=.85):
+        raise RuntimeError('起飞前翱翔工具未能确认已装备，已停止。')
     task.prepare_input()
     task.send_key('t', down_time=.12, after_sleep=.1)
     task._flight_in_progress = True
@@ -194,74 +236,123 @@ def _hop(task, duration):
         raise RuntimeError('下落后未能确认可继续导航的大世界状态，已停止。')
 
 
-def _settled_vector(task):
-    first = _world_vector(task)
-    if first is None:
-        raise RuntimeError('落地后无法复核玩家与追踪目标的相对位置，已停止。')
+@dataclass(frozen=True)
+class _HudSample:
+    vector: MapVector
+    frame: np.ndarray
+
+
+def _hud_pair(task, deadline, *, delay=.2, drift=3):
+    from .minimap_tracking import read_minimap_tracking, MinimapTrackingError
+    samples = []
+    for index in range(2):
+        if monotonic() >= deadline:
+            raise RuntimeError('小地图飞行复核达到时限，已停止。')
+        task.next_frame()
+        if not task.in_team_and_world():
+            raise RuntimeError('小地图飞行复核未确认大世界，已停止。')
+        frame = task.frame
+        seen = read_minimap_tracking(task, frame)
+        samples.append(_HudSample(MapVector(seen.player, seen.cart), frame.copy()))
+        if index == 0:
+            task.sleep(delay)
+    before, after = samples
+    if (hypot(after.vector.cart[0] - before.vector.cart[0],
+              after.vector.cart[1] - before.vector.cart[1]) > 8
+            or hypot(after.vector.delta[0] - before.vector.delta[0],
+                     after.vector.delta[1] - before.vector.delta[1]) > drift):
+        raise MinimapTrackingError('两帧小地图矿车相对位置不稳定，已停止起飞。')
+    return before, after
+
+
+def _settled_hud(task, deadline):
+    from .minimap_tracking import minimap_terrain_motion, MinimapTrackingError
     for _ in range(3):
-        task.sleep(1)
-        second = _world_vector(task)
-        if second is None:
-            raise RuntimeError('落地复核缺少唯一玩家或矿车，已停止。')
-        if hypot(second.delta[0] - first.delta[0], second.delta[1] - first.delta[1]) <= 2:
-            return second
-        first = second
-    raise RuntimeError('下落后的相对位置持续漂移，未确认停稳，已停止。')
+        try:
+            first, second = _hud_pair(task, deadline, delay=1, drift=2)
+        except MinimapTrackingError:
+            continue
+        if max(first.vector.distance, second.vector.distance) >= 55:
+            # A clamped marker can be stationary while the player still moves.
+            motion = minimap_terrain_motion(first.frame, second.frame, first.vector.cart)
+            if motion is None or hypot(*motion) > .75:
+                continue
+        return second
+    raise RuntimeError('下落后小地图位置或地形仍不稳定，未确认停稳，已停止。')
+
+
+def _hud_progress(before, after):
+    from .minimap_tracking import minimap_terrain_motion
+    if max(before.vector.distance, after.vector.distance) < 55:
+        return after.vector.distance <= before.vector.distance - 2
+    if after.vector.distance < 55 and after.vector.distance <= before.vector.distance - 2:
+        return True  # The target has visibly left the edge clamp.
+    motion = minimap_terrain_motion(before.frame, after.frame, before.vector.cart)
+    if motion is None:
+        return False
+    dx, dy = before.vector.delta
+    projected = -(motion[0] * dx + motion[1] * dy) / before.vector.distance
+    return projected >= .5 and hypot(*motion) >= .6
 
 
 def approach_distant_tracker(task) -> bool:
     """Return in world; False means no flight and caller may use minimap.
 
-    True means one or two short flights passed target-progress and XY-settling
-    checks, not that ore was reached. Once takeoff occurs, missing landing or
-    progress evidence raises instead of pretending a safe fallback. Every input
-    is bounded and released; cancellation propagates unchanged.
+    Normal flight uses only stable HUD observations. At most one initial large
+    map inspection can supplement missing HUD evidence; it never supplies a
+    different distance unit for landing/progress. True means one or two checked
+    hops, not arrival at ore. Missing post-flight evidence stops the task.
     """
     deadline = monotonic() + 90
     primary_error = None
     try:
-        from .minimap_tracking import read_minimap_tracking, MinimapTrackingError
+        from .minimap_tracking import MinimapTrackingError
         if not task.in_team_and_world():
             raise RuntimeError('远距追踪起点未确认大世界，已停止。')
-        # A close complete HUD marker is stronger range evidence than large-map
-        # pixels at an unknown zoom. Confirm it twice before skipping all flight.
         try:
-            task.next_frame()
-            close = read_minimap_tracking(task, task.frame)
-            if close.distance <= 20:
-                task.sleep(.2)
-                task.next_frame()
-                if not task.in_team_and_world():
-                    raise RuntimeError('近距追踪复核时已离开大世界，已停止。')
-                confirmed = read_minimap_tracking(task, task.frame)
-                if (confirmed.distance <= 20 and
-                        hypot(confirmed.cart[0] - close.cart[0],
-                              confirmed.cart[1] - close.cart[1]) <= 8):
-                    return False
+            _, sample = _hud_pair(task, deadline)
         except MinimapTrackingError:
-            pass  # Missing/far HUD evidence permits the ordinary-map check.
-        vector = _world_vector(task)
-        if vector is None or vector.distance <= 30:
+            correction = _world_vector(task)  # A single initial correction.
+            if correction is None:
+                return False
+            try:
+                _, sample = _hud_pair(task, deadline)
+            except MinimapTrackingError:
+                return False
+            # Both maps are north-up. Only bearing is comparable across their
+            # different/unknown zooms; never transfer a distance or arrival gate.
+            difference = (correction.bearing - sample.vector.bearing + 180) % 360 - 180
+            if abs(difference) > 30:
+                raise GroundApproachBlocked('大图与HUD矿车方位不一致，已停止起飞。')
+        if sample.vector.distance <= 20:
             return False
         if not task.find_one('scarletthorn_flight_equipped', threshold=.85):
             return False
         flew = False
         for _ in range(2):
-            if vector.distance <= 30:
+            if sample.vector.distance <= 20:
                 return flew
-            if monotonic() >= deadline or not _align(task, vector.bearing, deadline):
+            if monotonic() >= deadline or not _align(task, sample.vector.bearing, deadline):
                 return flew
-            before = vector
-            # Zoom is unknown: keep each hop short and inspect actual progress.
-            duration = min(1., max(.2, (vector.distance - 30) / 100))
+            # Probe movements used for alignment cannot count as flight progress.
+            try:
+                _, before = _hud_pair(task, deadline)
+            except MinimapTrackingError as error:
+                raise RuntimeError('起飞前未能稳定复核HUD矿车，已停止。') from error
+            if before.vector.distance <= 20:
+                return flew
+            bearing_change = (before.vector.bearing - sample.vector.bearing + 180) % 360 - 180
+            if abs(bearing_change) > 12:
+                raise GroundApproachBlocked('对准后矿车方向发生变化，已停止起飞并等待重新识别。')
+            duration = min(.8, max(.2, (before.vector.distance - 20) / 60))
             _hop(task, duration)
             flew = True
-            vector = _settled_vector(task)
+            sample = _settled_hud(task, deadline)
             task._flight_in_progress = False
-            if vector.distance >= before.distance - 2:
+            if not _hud_progress(before, sample):
                 raise RuntimeError('短飞后未确认接近追踪目标，已停止重复起飞。')
-            difference = (vector.bearing - before.bearing + 180) % 360 - 180
-            if abs(difference) > 60 and vector.distance > 30:
+            difference = (sample.vector.bearing - before.vector.bearing + 180) % 360 - 180
+            if abs(difference) > 60 and sample.vector.distance > 20:
                 raise RuntimeError('短飞后追踪方位异常变化，已停止。')
         return flew
     except BaseException as error:

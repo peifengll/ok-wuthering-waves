@@ -1,8 +1,9 @@
 import asyncio
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+from ok import TaskDisabledException
 from ok.device.interaction_methods.browser import BrowserInteraction
 from src.task.gathering.stream_health import ensure_cloud_frames_advance
 
@@ -106,3 +107,80 @@ class TestGatheringStreamHealth(unittest.TestCase):
         capture.page.evaluate = slow_read
         with self.assertRaises(RuntimeError):
             ensure_cloud_frames_advance(task, timeout=0.1)
+
+    def timed_task(self, values):
+        task, capture = self.task(values)
+        clock = SimpleNamespace(elapsed=0.)
+        def sleep(seconds):
+            clock.elapsed += seconds
+        task.sleep.side_effect = sleep
+        return task, capture, clock
+
+    def test_static_live_inventory_frame_can_refresh_after_2_150148_seconds(self):
+        task, capture, clock = self.timed_task([frame(100)])
+        async def low_rate_frame(source):
+            capture.calls += 1
+            return frame(200 if clock.elapsed >= 2.150148 else 100)
+        capture.page.evaluate = low_rate_frame
+        with patch('src.task.gathering.stream_health.monotonic', side_effect=lambda: clock.elapsed):
+            try:
+                advanced = ensure_cloud_frames_advance(task)
+            except RuntimeError as error:
+                self.fail(f'A healthy 2.15-second refresh must fit the default budget: {error}')
+        self.assertTrue(advanced)
+        self.assertGreaterEqual(clock.elapsed, 2.150148)
+        self.assertLessEqual(clock.elapsed, 2.3)
+        self.assertGreater(capture.calls, 10)
+
+    def test_longer_budget_is_not_silently_capped_at_ten_samples(self):
+        task, capture, clock = self.timed_task([frame(100)])
+        with patch('src.task.gathering.stream_health.monotonic', side_effect=lambda: clock.elapsed):
+            with self.assertRaises(RuntimeError):
+                ensure_cloud_frames_advance(task, timeout=3.5)
+        self.assertAlmostEqual(3.5, clock.elapsed)
+        self.assertLessEqual(capture.calls, 36)
+        self.assertLessEqual(task.sleep.call_count, 35)
+
+    def test_continuously_replaced_sources_share_the_same_default_deadline(self):
+        task, capture, clock = self.timed_task([frame(100)])
+        async def replaced_source(source):
+            capture.calls += 1
+            return frame(capture.calls * 100, source=f'video-{capture.calls}')
+        capture.page.evaluate = replaced_source
+        with patch('src.task.gathering.stream_health.monotonic', side_effect=lambda: clock.elapsed):
+            with self.assertRaises(RuntimeError):
+                ensure_cloud_frames_advance(task)
+        self.assertAlmostEqual(3.5, clock.elapsed)
+        self.assertLessEqual(capture.calls, 36)
+
+    def test_dynamic_frames_return_at_the_first_100ms_advance(self):
+        task, capture, clock = self.timed_task([frame(100), frame(200)])
+        with patch('src.task.gathering.stream_health.monotonic', side_effect=lambda: clock.elapsed):
+            self.assertTrue(ensure_cloud_frames_advance(task))
+        self.assertEqual(2, capture.calls)
+        self.assertAlmostEqual(.1, clock.elapsed)
+
+    def test_reversed_timestamp_stops_without_waiting_out_the_budget(self):
+        task, capture, clock = self.timed_task([frame(200), frame(100)])
+        with patch('src.task.gathering.stream_health.monotonic', side_effect=lambda: clock.elapsed):
+            with self.assertRaisesRegex(RuntimeError, 'backwards'):
+                ensure_cloud_frames_advance(task)
+        self.assertEqual(2, capture.calls)
+        self.assertAlmostEqual(.1, clock.elapsed)
+
+    def test_cancelled_task_keeps_its_exception_during_wait_or_page_read(self):
+        for phase in ('sleep', 'capture', 'evaluate'):
+            with self.subTest(phase=phase):
+                task, capture = self.task([frame(100)])
+                cancelled = TaskDisabledException('stopped')
+                if phase == 'sleep':
+                    task.sleep.side_effect = cancelled
+                elif phase == 'capture':
+                    capture.run_in_loop = Mock(side_effect=cancelled)
+                else:
+                    async def cancelled_read(source):
+                        raise cancelled
+                    capture.page.evaluate = cancelled_read
+                with self.assertRaises(TaskDisabledException) as caught:
+                    ensure_cloud_frames_advance(task)
+                self.assertIs(cancelled, caught.exception)

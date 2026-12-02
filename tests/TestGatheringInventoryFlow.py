@@ -70,6 +70,7 @@ class InventoryTask:
         self.item_page = item_page
         self.tab_feature = tab_feature
         self.detail_names = deque(detail_names)
+        self.last_detail_name = detail_names[-1] if detail_names else ''
         self.source_text = source_text
         self.count_texts = deque(count_texts)
         self.page = 0
@@ -137,7 +138,7 @@ class InventoryTask:
         self.features_requested.append((name, kwargs.get('use_gray_scale', False)))
         if self.state == 'weapons' and name == self.tab_feature:
             box = self.TAB
-        elif (self.state == 'materials' and name == 'scarletthorn_bag_item'
+        elif (self.state in ('materials', 'selected') and name == 'scarletthorn_bag_item'
               and self.page == self.item_page):
             box = self.ITEM
         else:
@@ -153,7 +154,7 @@ class InventoryTask:
                 return [Box(50, 35, 180, 35, name='素材 28/2000')]
             return []
         if (box.x, box.y) == (1300, 105) and self.state == 'selected':
-            name = self.detail_names.popleft() if self.detail_names else '红针晶簇'
+            name = self.detail_names.popleft() if self.detail_names else self.last_detail_name
             self.events.append(('detail', name))
             return [Box(1380, 125, 320, 45, name=name)]
         if (box.x, box.y) == (1310, 350) and self.state == 'selected':
@@ -282,7 +283,91 @@ class TestGatheringInventoryFlow(unittest.TestCase):
                 task = InventoryTask(detail_names=names)
                 with self.assertRaisesRegex(RuntimeError, '名称'):
                     self.run_flow(task)
+                self.assertEqual(['materials', 'item', 'item'], self.clicks(task))
+                self.assertFalse(hasattr(task, '_last_inventory_count'))
+
+    def test_delayed_detail_updates_without_a_second_item_click(self):
+        task = InventoryTask(detail_names=('栖云翼', '栖云翼', '红针晶簇', '红针晶簇'))
+
+        self.run_flow(task)
+
+        self.assertEqual(['materials', 'item', 'source'], self.clicks(task))
+        self.assertEqual([('detail', name) for name in
+                          ('栖云翼', '栖云翼', '红针晶簇', '红针晶簇')],
+                         [e for e in task.events if e[0] == 'detail'])
+        self.assertEqual(11, task._last_inventory_count)
+
+    def test_two_second_detail_delay_waits_up_to_three_seconds_without_reclick(self):
+        task = InventoryTask(state='materials',
+                             detail_names=('栖云翼',) * 11 + ('红针晶簇', '红针晶簇'))
+
+        self.run_flow(task)
+
+        self.assertEqual(['item', 'source'], self.clicks(task))
+        self.assertGreaterEqual(task.elapsed, 2.4)
+        self.assertEqual(11, task._last_inventory_count)
+
+    def test_already_selected_material_is_verified_twice_without_reclicking(self):
+        task = InventoryTask(state='selected')
+
+        self.run_flow(task)
+
+        self.assertEqual(['source'], self.clicks(task))
+        self.assertEqual([('detail', '红针晶簇')] * 2,
+                         [event for event in task.events if event[0] == 'detail'])
+        self.assertEqual(11, task._last_inventory_count)
+
+    def test_detail_confirmation_requires_two_consecutive_exact_names(self):
+        task = InventoryTask(detail_names=('红针晶簇', '栖云翼', '红针晶簇', '红针晶簇'))
+
+        self.run_flow(task)
+
+        details = [e for e in task.events if e[0] == 'detail']
+        self.assertEqual(4, len(details))
+        self.assertEqual([('detail', '红针晶簇')] * 2, details[-2:])
+        self.assertEqual(['materials', 'item', 'source'], self.clicks(task))
+
+    def test_one_retry_relocates_the_unique_item_instead_of_reusing_old_coordinates(self):
+        task = InventoryTask()
+        read, locate = task.ocr, task.inventory_features
+        relocations = []
+        def detail(*, frame, box):
+            if ((box.x, box.y) == (1300, 105)
+                    and self.clicks(task).count('item') == 1):
+                task.events.append(('detail', '栖云翼'))
+                return [Box(1380, 125, 320, 45, name='栖云翼')]
+            return read(frame=frame, box=box)
+        def fresh_location(names, bounds, **kwargs):
+            if names == ('scarletthorn_bag_item',) and task.state == 'selected':
+                task.ITEM = Box(410, 360, 54, 54)
+                relocations.append(task.ITEM)
+                return [task.ITEM]
+            return locate(names, bounds, **kwargs)
+        task.ocr, task.inventory_features = detail, fresh_location
+
+        self.run_flow(task)
+
+        self.assertEqual(1, len(relocations))
+        self.assertEqual(['materials', 'item', 'item', 'source'], self.clicks(task))
+        self.assertEqual(16, [e for e in task.events if e[0] == 'detail'].count(('detail', '栖云翼')))
+        self.assertEqual(11, task._last_inventory_count)
+
+    def test_missing_or_ambiguous_retry_item_stops_without_a_blind_second_click(self):
+        for count in (0, 2):
+            with self.subTest(matches=count):
+                task = InventoryTask(detail_names=('栖云翼',))
+                locate = task.inventory_features
+                def candidates(names, bounds, **kwargs):
+                    if names == ('scarletthorn_bag_item',) and task.state == 'selected':
+                        return [task.ITEM] * count
+                    return locate(names, bounds, **kwargs)
+                task.inventory_features = candidates
+
+                with self.assertRaisesRegex(RuntimeError, '唯一.*图标'):
+                    self.run_flow(task)
+
                 self.assertEqual(['materials', 'item'], self.clicks(task))
+                self.assertFalse(hasattr(task, '_last_inventory_count'))
 
     def test_similar_source_label_cannot_fall_back_to_use(self):
         task = InventoryTask(source_text='富集区采集获得（推荐）')
@@ -395,6 +480,60 @@ class TestInventoryRetryRecovery(unittest.TestCase):
 
 
 class TestInventoryOverlayRecovery(unittest.TestCase):
+    def test_native_close_waits_for_two_second_delayed_layer_changes(self):
+        class DelayedLayers(InventoryTask):
+            def __init__(self):
+                super().__init__(state='selected_map')
+                self._native_tracking = True
+                self.pending = None
+
+            def ocr(self, *, frame, box):
+                if self.state == 'selected_map' and (box.x, box.y) == (1280, 0):
+                    return [Box(1400, 40, 400, 60, name='红针晶簇富集区域')]
+                if self.state == 'map' and (box.x, box.y) == (1410, 925):
+                    return [Box(1480, 960, 250, 60, name='切换地图')]
+                return super().ocr(frame=frame, box=box)
+
+            def next_frame(self):
+                if self.pending and self.elapsed >= self.pending[1]:
+                    self.state = self.pending[0]
+                    self.pending = None
+                return self.frame
+
+            def send_key(self, key, **kwargs):
+                self.assert_no_duplicate_escape()
+                self.events.append(('key', key))
+                assert key == 'esc'
+                target = {'selected_map': 'map', 'map': 'materials', 'materials': 'world'}[self.state]
+                self.pending = (target, self.elapsed + 2.15)
+                self.sleep(kwargs.get('after_sleep', 0))
+
+            def assert_no_duplicate_escape(self):
+                if self.pending:
+                    raise AssertionError('A second Escape was sent before the visible layer changed.')
+
+        for allow_inventory, result, presses in ((False, 'world', 3), (True, 'inventory', 2)):
+            with self.subTest(allow_inventory=allow_inventory):
+                task = DelayedLayers()
+                with patch('time.monotonic', side_effect=lambda: task.elapsed):
+                    self.assertEqual(result, task.leave_overlays(allow_inventory=allow_inventory))
+                self.assertEqual(['esc'] * presses, [e[1] for e in task.events if e[0] == 'key'])
+                self.assertLess(task.elapsed, 8)
+
+    def test_native_stuck_map_is_not_closed_repeatedly_on_the_same_old_frame(self):
+        task = InventoryTask(state='map')
+        task._native_tracking = True
+        task.overlay_stuck = True
+        task.ocr = lambda **kwargs: ([Box(1480, 960, 250, 60, name='切换地图')]
+                                    if (kwargs['box'].x, kwargs['box'].y) == (1410, 925) else [])
+
+        with patch('time.monotonic', side_effect=lambda: task.elapsed):
+            with self.assertRaisesRegex(RuntimeError, '界面|恢复'):
+                task.leave_overlays()
+
+        self.assertEqual(['esc'], [e[1] for e in task.events if e[0] == 'key'])
+        self.assertLessEqual(task.elapsed, 8.01)
+
     def test_world_stops_without_sending_escape(self):
         self.assertTrue(callable(getattr(route_task.ScarletthornTask, 'leave_overlays', None)))
         task = InventoryTask(state='world')

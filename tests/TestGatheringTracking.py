@@ -30,7 +30,7 @@ class FakeTrackingTask:
         assert name in ('scarletthorn_map_tracking', 'scarletthorn_map_tracking_selected',
                         'scarletthorn_map_tracking_core',
                         'scarletthorn_map_tracking_selected_1080',
-                        'scarletthorn_map_tracking_basket_1080')
+                        'scarletthorn_map_tracking_basket_1080', 'scarletthorn_map_tracking_plain_1080')
         assert kwargs['frame'].shape == (720, 1280, 3)
         assert kwargs['threshold'] == .85
         return self.cart
@@ -91,6 +91,43 @@ class FakeTrackingTask:
 
 
 class TestGatheringTracking(unittest.TestCase):
+    def test_plain_cart_matches_one_position_on_an_independent_real_map(self):
+        task = FeatureTask()
+        root = Path(__file__).resolve().parents[1]
+        task.frame = cv2.imread(str(root / 'tests/images/gathering/'
+                                   'scarletthorn-map-tracking-plain-independent-1080.png'))
+        self.assertIsNotNone(task.frame)
+        marker = import_module('src.task.gathering.route_task').find_tracking_marker(task)
+        self.assertIsNotNone(marker)
+        self.assertAlmostEqual(960, marker.x + marker.width / 2, delta=1)
+        self.assertAlmostEqual(540, marker.y + marker.height / 2, delta=1)
+        self.assertGreaterEqual(marker.confidence, .85)
+        matches = task.find_feature('scarletthorn_map_tracking_plain_1080', threshold=.85,
+                                    frame=task.frame, box=Box(96, 108, 1728, 918))
+        self.assertEqual(1, len(matches))
+
+    def test_plain_cart_does_not_turn_the_adjacent_beacon_into_a_target(self):
+        task = FeatureTask()
+        root = Path(__file__).resolve().parents[1]
+        task.frame = cv2.imread(str(root / 'tests/images/gathering/'
+                                   'scarletthorn-map-tracking-plain-independent-1080.png'))
+        self.assertIsNotNone(task.frame)
+        matches = task.find_feature('scarletthorn_map_tracking_plain_1080', threshold=.85,
+                                    frame=task.frame, box=Box(850, 510, 44, 75))
+        self.assertEqual([], matches)
+        task.frame[510:580, 935:990] = 0
+        self.assertIsNone(import_module('src.task.gathering.route_task').find_tracking_marker(task))
+
+    def test_two_plain_cart_bodies_are_rejected(self):
+        task = FeatureTask()
+        root = Path(__file__).resolve().parents[1]
+        frame = cv2.imread(str(root / 'ok_templates/scarletthorn-map-tracking-plain-local-1080.png'))
+        self.assertIsNotNone(frame)
+        task.frame = frame.copy()
+        task.frame[700:748, 1100:1140] = frame[522:570, 940:980]
+        with self.assertRaisesRegex(RuntimeError, '多个.*富集区标记'):
+            import_module('src.task.gathering.route_task').find_tracking_marker(task)
+
     def test_bare_basket_uses_the_selection_circle_as_its_reference_center(self):
         task = FeatureTask()
         root = Path(__file__).resolve().parents[1]

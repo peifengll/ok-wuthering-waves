@@ -138,7 +138,7 @@ def find_tracking_marker(task, frame=None):
     # retain the larger templates for selected and previously recorded states.
     for name in ('scarletthorn_map_tracking', 'scarletthorn_map_tracking_selected',
                  'scarletthorn_map_tracking_core', 'scarletthorn_map_tracking_selected_1080',
-                 'scarletthorn_map_tracking_basket_1080'):
+                 'scarletthorn_map_tracking_basket_1080', 'scarletthorn_map_tracking_plain_1080'):
         for cart in task.find_feature(name, threshold=.85, frame=native, box=native_map):
             cart = Box(cart.x * scale, cart.y * scale,
                        cart.width * scale, cart.height * scale,
@@ -147,6 +147,10 @@ def find_tracking_marker(task, frame=None):
                 # The native source body bbox (935,528,50,40) is centered at
                 # (960,548); geographic clicks use the selection circle (960,540).
                 cart.y -= 8
+            elif name == 'scarletthorn_map_tracking_plain_1080':
+                # Plain-map body bbox (940,522,40,48) is centered at (960,546).
+                # Match the tracking circle center used by every other state.
+                cart.y -= 6
             if not _inside(cart, _MAP) or not .85 <= cart.confidence <= 1:
                 raise RuntimeError('富集区标记超出地图范围或识别不可靠，已停止。')
             carts.append(cart)
@@ -267,28 +271,41 @@ class ScarletthornTask(BaseWWTask):
 
         deadline = monotonic() + 8
         escapes = 0
+        native_tracking = getattr(self, '_native_tracking', False)
+        closing_layer = None
         for _ in range(41):
             self.next_frame()
             header = self.inventory_header()
+            layer = None
             if header is not None:
                 if allow_inventory:
                     return 'inventory'
                 overlay = True
+                layer = ('inventory', header)
             else:
                 if self.in_team_and_world():
                     return 'world'
-                if getattr(self, '_native_tracking', False):
+                if native_tracking:
                     frame = _reference_frame(self.frame)
-                    overlay = (any(_text(box) == '切换地图' for box in
-                                   self.ocr(frame=frame, box=Box(1410, 925, 390, 145)))
-                               or any(_text(box) == _TITLE for box in
-                                      self.ocr(frame=frame, box=Box(1280, 0, 640, 160))))
+                    if any(_text(box) == _TITLE for box in
+                           self.ocr(frame=frame, box=Box(1280, 0, 640, 160))):
+                        layer = 'resource_details'
+                    elif any(_text(box) == '切换地图' for box in
+                             self.ocr(frame=frame, box=Box(1410, 925, 390, 145))):
+                        layer = 'map'
+                    overlay = layer is not None
                 else:
                     overlay = self.route_anchor(self.frame) is not None
             remaining = deadline - monotonic()
             if remaining <= 0:
                 break
             if overlay:
+                if native_tracking and layer == closing_layer:
+                    # Cloud inventory/map frames can remain unchanged for over
+                    # two seconds. Wait for another recognized layer or world;
+                    # repeating Escape could open the terminal after closure.
+                    self.sleep(min(.2, remaining))
+                    continue
                 if escapes >= 6:
                     break
                 self.prepare_input()
@@ -296,6 +313,7 @@ class ScarletthornTask(BaseWWTask):
                     break
                 self.send_key('esc', down_time=.12, after_sleep=.6)
                 escapes += 1
+                closing_layer = layer
             else:
                 # Loading, an unrelated dialog or an unknown screen grants no
                 # permission to press Esc. Reobserve briefly within the deadline.
@@ -406,13 +424,45 @@ class ScarletthornTask(BaseWWTask):
                 raise RuntimeError('查找材料时背包分类发生变化，已停止。')
             items = self.inventory_features(('scarletthorn_bag_item',), _BAG_GRID)
             if items:
-                _click(self, items[0])
-                for _ in range(2):
+                def selected_name_matches():
                     self.next_frame()
+                    if self.inventory_header() != '素材':
+                        raise RuntimeError('核对物品时背包已离开素材分类，已停止。')
                     names = self.ocr(frame=_reference_frame(self.frame), box=Box(1300, 105, 570, 115))
-                    if not any(_text(box) == '红针晶簇' for box in names):
-                        raise RuntimeError('所选物品名称未确认为红针晶簇，已停止，未执行使用操作。')
+                    return any(_text(box) == '红针晶簇' for box in names)
+
+                # Inventory checks can reuse an already selected material, but
+                # still require two fresh consecutive name confirmations.
+                verified = selected_name_matches()
+                if verified:
                     self.sleep(.2)
+                    verified = selected_name_matches()
+                if not verified:
+                    for click_attempt in range(2):
+                        if len(items) != 1:
+                            raise RuntimeError('未能唯一识别红针晶簇图标，已停止，未盲点其他物品。')
+                        _click(self, items[0])
+                        consecutive = 0
+                        # A stationary cloud inventory can update only after
+                        # more than two seconds. Wait up to 3s before retrying.
+                        for poll in range(16):
+                            consecutive = consecutive + 1 if selected_name_matches() else 0
+                            if consecutive == 2:
+                                verified = True
+                                break
+                            if poll < 15:
+                                self.sleep(.2)
+                        if verified:
+                            break
+                        if click_attempt == 0:
+                            self.next_frame()
+                            if self.inventory_header() != '素材':
+                                raise RuntimeError('重试选材时背包已离开素材分类，已停止。')
+                            # The grid may have finished scrolling. Never reuse
+                            # the previous icon position for the sole retry.
+                            items = self.inventory_features(('scarletthorn_bag_item',), _BAG_GRID)
+                    if not verified:
+                        raise RuntimeError('所选物品名称未确认为红针晶簇，已停止，未执行使用操作。')
                 count = self.read_selected_scarletthorn_count()
                 thumb = inventory_scroll_thumb(self.frame)
                 if thumb and _BAG_SCROLL_BOTTOM - _BAG_SCROLL_TOP > thumb.height:
@@ -624,7 +674,9 @@ class ScarletthornTask(BaseWWTask):
                 continue
             ore = min(stable, key=lambda box: abs(box.x + box.width / 2 - width / 2))
             if ore_is_near(self.frame, ore):
-                self.info_set('当前步骤', '已在近距离确认矿簇，准备采矿')
+                if folder:
+                    cv2.imwrite(str(Path(folder) / 'ore-before-attack.png'), self.frame)
+                self.info_set('当前步骤', '近处发现疑似红针晶簇，尝试采矿')
                 return ore
             offset = (ore.x + ore.width / 2) / width - .5
             if abs(offset) > .07:
@@ -1003,8 +1055,12 @@ class ScarletthornTask(BaseWWTask):
 
     def collect_tracked_area(self, counter):
         from src.task.gathering.minimap_tracking import approach_tracked_area, MinimapTrackingError
-        from src.task.gathering.tracked_flight import approach_distant_tracker
-        approach_distant_tracker(self)
+        from src.task.gathering.tracked_flight import approach_distant_tracker, GroundApproachBlocked
+        try:
+            flew = approach_distant_tracker(self)
+        except GroundApproachBlocked as error:
+            return str(error)
+        self.info_set('接近方式', '短飞后跟随小地图' if flew else '跟随小地图')
         # These are viewpoints around the live HUD marker in minimap pixels.
         # A new marker anywhere in the world starts its own local search.
         note = ''
@@ -1014,6 +1070,7 @@ class ScarletthornTask(BaseWWTask):
                 approach_tracked_area(self, offset=offset)
             except MinimapTrackingError as error:
                 note = str(error)
+                self.info_set('小地图导航', note)
                 self.screenshot('scarletthorn-minimap-unconfirmed', frame=self.frame)
                 if not self.in_team_and_world():
                     break
