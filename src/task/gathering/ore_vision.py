@@ -10,6 +10,66 @@ import numpy as np
 from ok import Box
 
 
+def _seated_near_crystals(image, hsv, scale):
+    """Confirm several independent needles attached to one local black socket.
+
+    This close-view branch can use the clear strip above the health bar. It
+    measures real needle contours; it never enlarges a far candidate for attack.
+    """
+    allowed = np.full(hsv.shape[:2], 255, np.uint8)
+    allowed[:160] = 0
+    allowed[650:] = 0  # Health/team HUD and bottom combat effects remain masked.
+    allowed[:, :90] = 0
+    allowed[:, 1200:] = 0
+    allowed[:385, 1140:] = 0
+    allowed[580:, 940:] = 0  # Right-side skills, including their key labels.
+    raw = cv2.inRange(hsv, (145, 30, 85), (179, 140, 230))
+    pink = raw & allowed
+    crossing = (pink > 0) & (cv2.dilate(raw & ~allowed, np.ones((3, 3), np.uint8)) > 0)
+    contours, _ = cv2.findContours(pink, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    needles = []
+    for contour in contours:
+        area = cv2.contourArea(contour)
+        rectangle = cv2.minAreaRect(contour)
+        short, length = sorted(rectangle[1])
+        hull_area = cv2.contourArea(cv2.convexHull(contour))
+        if (area < 80 or length < 35 or short < 4 or length < 3 * short
+                or hull_area == 0 or area / hull_area < .4):
+            continue
+        x, y, w, h = cv2.boundingRect(contour)
+        mask = np.zeros((h, w), np.uint8)
+        cv2.drawContours(mask, [contour - np.array((x, y), np.int32)], -1, 255, -1)
+        mask &= pink[y:y + h, x:x + w]
+        if np.count_nonzero((mask > 0) & crossing[y:y + h, x:x + w]) >= 3:
+            continue
+        angle = (rectangle[2] + (90 if rectangle[1][0] < rectangle[1][1] else 0)) % 180
+        needles.append(((x, y, w, h), mask, length, angle))
+    black = np.uint8(hsv[:, :, 2] < 45) * 255 & allowed
+    black = cv2.morphologyEx(black, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(black)
+    result = []
+    for label, (x, y, w, h, area) in enumerate(stats[1:], 1):
+        if not (30 <= w <= 220 and 35 <= h <= 240 and area >= 500 and area / (w * h) >= .3):
+            continue
+        contact = cv2.dilate(np.uint8(labels == label) * 255, np.ones((15, 15), np.uint8))
+        seated = [needle for needle in needles if cv2.countNonZero(
+            needle[1] & contact[needle[0][1]:needle[0][1] + needle[0][3],
+                                needle[0][0]:needle[0][0] + needle[0][2]]) >= 8]
+        if len(seated) < 3 or max(needle[2] for needle in seated) < 70:
+            continue
+        if max(abs((a[3] - b[3] + 90) % 180 - 90) for a in seated for b in seated) < 20:
+            continue
+        if sum(needle[0][1] + needle[0][3] / 2 < y + h / 2 for needle in seated) < 2:
+            continue
+        left = min(needle[0][0] for needle in seated)
+        top = min(needle[0][1] for needle in seated)
+        right = max(needle[0][0] + needle[0][2] for needle in seated)
+        bottom = max(needle[0][1] + needle[0][3] for needle in seated)
+        result.append(Box(left * scale, top * scale, (right - left) * scale,
+                          (bottom - top) * scale, name='scarletthorn_visible_candidate'))
+    return result
+
+
 def _shadow_crystals(image, hsv, scale):
     """Read dim red-violet facets using their needles, cold cliff and dark base.
 
@@ -82,8 +142,8 @@ def find_visible_ore(frame) -> list[Box]:
 
     Only 16:9 uint8 BGR captures at least 1280x720 are supported. A common
     1280x720 working image keeps color/geometry thresholds resolution-independent.
-    HUD areas and the lower combat-effect area are deliberately excluded, so an
-    ore in those areas requires a different camera view before confirmation.
+    HUD areas stay excluded. Independent close needles seated in a local black
+    socket can use the unobstructed strip immediately above the health bar.
     """
     if (frame is None or frame.ndim != 3 or frame.shape[2] != 3
             or frame.dtype != np.uint8):
@@ -152,7 +212,8 @@ def find_visible_ore(frame) -> list[Box]:
                 continue
         candidates.append(Box(x * scale, y * scale, w * scale, h * scale,
                               name='scarletthorn_visible_candidate'))
-    for shadow in _shadow_crystals(image, hsv, scale):
+    for shadow in (_shadow_crystals(image, hsv, scale)
+                   + _seated_near_crystals(image, hsv, scale)):
         def overlaps(existing):
             area = (max(0, min(existing.x + existing.width, shadow.x + shadow.width)
                         - max(existing.x, shadow.x))

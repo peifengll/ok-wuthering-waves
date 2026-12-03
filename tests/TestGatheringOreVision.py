@@ -146,6 +146,33 @@ class TestGatheringOreVision(unittest.TestCase):
             self.assertTrue(any(left <= box.x + box.width / 2 <= right
                                 and top <= box.y + box.height / 2 <= bottom for box in boxes))
 
+    def test_clear_close_ore_overlapping_character_has_independent_needles_and_socket(self):
+        crop = self.image(FIXTURES / 'scarletthorn-ore-overlap-clear.png')
+        # Neutral unobserved pixels cannot supply an artificial black socket.
+        frame = np.full((1080, 1920, 3), 100, np.uint8)
+        frame[380:990, 450:1300] = crop
+        for size, scale in (((1920, 1080), 1), ((1280, 720), 2 / 3)):
+            with self.subTest(size=size):
+                capture = frame if scale == 1 else cv2.resize(frame, size, interpolation=cv2.INTER_CUBIC)
+                boxes = find_visible_ore(capture)
+                self.assertEqual(1, len(boxes))
+                box = boxes[0]
+                self.assertTrue(500 * scale <= box.x + box.width / 2 <= 850 * scale)
+                self.assertTrue(520 * scale <= box.y + box.height / 2 <= 1000 * scale)
+                self.assertGreaterEqual(box.width, 50 * size[0] / 1280)
+                self.assertGreaterEqual(box.height, 80 * size[1] / 720)
+                self.assertLessEqual(box.y + box.height, 975 * scale)
+
+    def test_heavy_character_overlap_can_only_return_the_real_ore_region(self):
+        crop = self.image(FIXTURES / 'scarletthorn-ore-overlap-heavy.png')
+        frame = np.full((1080, 1920, 3), 100, np.uint8)
+        frame[430:990, 650:1350] = crop
+        boxes = find_visible_ore(frame)
+        self.assertLessEqual(len(boxes), 1)  # A conservative refusal is allowed.
+        for box in boxes:
+            self.assertTrue(680 <= box.x + box.width / 2 <= 1080)
+            self.assertTrue(480 <= box.y + box.height / 2 <= 1000)
+
     def test_real_sunset_sky_beside_blue_rock_is_not_a_crystal(self):
         import numpy as np
 

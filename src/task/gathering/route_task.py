@@ -773,9 +773,10 @@ class ScarletthornTask(BaseWWTask):
             if native_follow and (monotonic() >= deadline or not self.in_team_and_world()):
                 break
             offset = (ore.x + ore.width / 2) / width - .5
-            # Native tracking hands off only a freshly faced, close deposit.
-            # A turn invalidates the old view: the next loop confirms two new frames.
-            if ore_is_near(self.frame, ore) and (not native_follow or abs(offset) <= .07):
+            # A close crystal can already reach the character while its centre
+            # is to one side. Align using its nearest edge, capped at melee range.
+            facing_ore = abs(offset) <= .07 + min(ore.width / (2 * width), .09)
+            if ore_is_near(self.frame, ore) and (not native_follow or facing_ore):
                 if folder:
                     cv2.imwrite(str(Path(folder) / 'ore-before-attack.png'), self.frame)
                 self.info_set('当前步骤', '近处发现疑似红针晶簇，尝试采矿')
@@ -897,15 +898,16 @@ class ScarletthornTask(BaseWWTask):
             raise RuntimeError('等待8秒后，红针晶簇的掉落提示尚未消失，已停止。')
 
         try:
-            height, width = self.frame.shape[:2]
-            ore = min(ores, key=lambda box: hypot(box.x + box.width / 2 - width / 2,
-                                                 box.y + box.height / 2 - height / 2))
-            x = ore.x + ore.width / 2
-            direction = 'a' if x < .43 * width else 'd' if x > .57 * width else 'w'
             self.prepare_input()
             if not self.in_team_and_world():
                 raise RuntimeError('开始采矿前未能确认大世界界面，已停止。')
-            self.send_key(direction, down_time=.08, after_sleep=.3)
+            if not getattr(self, '_native_tracking', False):
+                height, width = self.frame.shape[:2]
+                ore = min(ores, key=lambda box: hypot(box.x + box.width / 2 - width / 2,
+                                                     box.y + box.height / 2 - height / 2))
+                x = ore.x + ore.width / 2
+                direction = 'a' if x < .43 * width else 'd' if x > .57 * width else 'w'
+                self.send_key(direction, down_time=.08, after_sleep=.3)
 
             groups = [(.08, 3)] * 4 + [(1.4, 1)] * 2
             for index, (duration, count) in enumerate(groups):
@@ -931,6 +933,7 @@ class ScarletthornTask(BaseWWTask):
                     raise MiningResultUnconfirmed('矿簇已离开画面且未能确认足够掉落，已停止攻击。')
                 for _ in range(count):
                     self.mining_attack(duration, after_sleep=.35 if duration == .08 else .5)
+                self.log_info(f'采矿攻击已执行 {count} 次，按下时长 {duration:.2f} 秒')
                 self.next_frame()
                 peak = counter.observe(self.loot_texts())
                 if not peak:

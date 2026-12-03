@@ -171,6 +171,14 @@ class TestGatheringVisualSearch(unittest.TestCase):
         self.assertIs(near, result)
         self.assertEqual([('turn', -100), ('w', .9)], [e for e in events if e[0] != 'combat'])
 
+    def test_close_crystal_edge_overlapping_the_player_can_be_struck_from_the_side(self):
+        task, events = self.task()
+        task._native_tracking = True
+        beside_player = Box(387, 345, 167, 234)
+        with patch.object(route_task, 'find_visible_ore', side_effect=[[beside_player], [beside_player]]):
+            self.assertIs(beside_player, Task.find_and_approach_ore(task, sweep_when_empty=False))
+        self.assertFalse(any(event[0] in ('turn', 'w', 'a', 's', 'd') for event in events))
+
     def test_native_follow_shortens_steps_as_visible_ore_grows(self):
         task, events = self.task()
         task._native_tracking = True

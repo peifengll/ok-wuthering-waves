@@ -375,6 +375,15 @@ class TestScarletthornRouteTask(unittest.TestCase):
                 Task.mine_visible_nodes(task, ScarletthornReceipts(), expected=1)
         self.assertEqual([], events)
 
+    def test_native_visual_handoff_strikes_in_place_without_an_extra_forward_step(self):
+        task, events, _ = self.receipt_task([[], ['红针晶簇×1']])
+        task._native_tracking = True
+        task._tracking_notice = 'advanced'
+        task.send_key = lambda key, **kwargs: events.append(('move', key))
+        self.assertEqual(1, Task.mine_visible_nodes(task, ScarletthornReceipts(), expected=1))
+        self.assertFalse(any(kind == 'move' for kind, _ in events))
+        self.assertTrue(any(kind == 'attack' for kind, _ in events))
+
     def test_far_crystal_in_background_does_not_extend_attacks_after_near_one_breaks(self):
         task, events, _ = self.receipt_task([[], [], ['红针晶簇×1']])
         nearby = Box(580, 300, 160, 240)
