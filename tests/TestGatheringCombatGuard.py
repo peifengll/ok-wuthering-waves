@@ -102,6 +102,35 @@ class TestGatheringCombatGuard(unittest.TestCase):
                 combat_guard.defend(task)
         self.assertEqual(1, combat.attacks)
 
+    def test_last_action_can_cross_deadline_if_fresh_observation_confirms_combat_ended(self):
+        for action_error in (None, NotInCombatException('enemy died during action')):
+            with self.subTest(action_error=action_error):
+                combat = Combat(states=(True, False), duration=61, error=action_error)
+                original = combat.config
+                task, released = self.task(combat)
+
+                with patch.object(combat_guard, 'monotonic', side_effect=lambda: combat.now):
+                    self.assertTrue(combat_guard.defend(task))
+
+                self.assertEqual(1, combat.attacks)
+                self.assertEqual(1, combat.ends)
+                self.assertIs(original, combat.config)
+                self.assertEqual(0, original.writes)
+                self.assertEqual(2, len(combat.resets))
+                self.assertTrue({'w', 'a', 's', 'd', 'left', 'middle', 'right'} <= set(released))
+
+    def test_late_no_target_with_visible_enemy_health_is_not_confirmed_victory(self):
+        combat = Combat(states=(True, False), duration=61)
+        combat.health = True
+        task, _ = self.task(combat)
+
+        with patch.object(combat_guard, 'monotonic', side_effect=lambda: combat.now):
+            with self.assertRaisesRegex(RuntimeError, '敌人.*无法确认'):
+                combat_guard.defend(task)
+
+        self.assertEqual(1, combat.attacks)
+        self.assertEqual(0, combat.ends)
+
     def test_twenty_action_limit_is_independent_of_clock_progress(self):
         combat = Combat(states=(True,) * 30);task, _ = self.task(combat)
         with patch.object(combat_guard, 'monotonic', return_value=0):

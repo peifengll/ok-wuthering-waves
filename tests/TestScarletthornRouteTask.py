@@ -367,6 +367,23 @@ class TestScarletthornRouteTask(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '未能确认.*矿点'):
             Task.mine_visible_nodes(task, ScarletthornReceipts(), expected=2)
 
+    def test_distant_crystal_cannot_start_attack_window(self):
+        task, events, _ = self.receipt_task([])
+        far_ore = Box(650, 260, 18, 27)
+        with patch('src.task.gathering.route_task.find_visible_ore', return_value=[far_ore]):
+            with self.assertRaisesRegex(RuntimeError, '未能确认.*矿点'):
+                Task.mine_visible_nodes(task, ScarletthornReceipts(), expected=1)
+        self.assertEqual([], events)
+
+    def test_far_crystal_in_background_does_not_extend_attacks_after_near_one_breaks(self):
+        task, events, _ = self.receipt_task([[], [], ['红针晶簇×1']])
+        nearby = Box(580, 300, 160, 240)
+        distant = Box(650, 260, 18, 27)
+        with patch('src.task.gathering.route_task.find_visible_ore',
+                   side_effect=[[nearby, distant], [nearby, distant], [distant]]):
+            self.assertEqual(1, Task.mine_visible_nodes(task, ScarletthornReceipts(), expected=1))
+        self.assertEqual(3, sum(event[0] == 'attack' for event in events))
+
     def test_receipt_ends_the_attack_window_and_counts_two_items_once(self):
         attacks = []
         frame = cv2.imread(str(FIXTURES.parents[2] / 'ok_templates/scarletthorn-nodes-close.png'))

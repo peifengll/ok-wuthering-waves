@@ -128,6 +128,11 @@ class InventoryTask:
         return False
 
     def next_frame(self):
+        # Captured pixels change when the simulated UI layer changes. OCR is
+        # still injected independently; this is not a template-matching test.
+        states = ('unknown', 'map', 'selected_map', 'tracking_map', 'world',
+                  'weapons', 'materials', 'selected', 'terminal')
+        self.frame[10, 10, 0] = states.index(self.state) if self.state in states else 0
         return self.frame
 
     def sleep(self, duration):
@@ -184,6 +189,14 @@ class InventoryTask:
 
 
 class TestGatheringInventoryFlow(unittest.TestCase):
+    def test_bag_icon_ocr_before_category_does_not_hide_materials_header(self):
+        labels = [Box(53, 52, 16, 20, name='日', confidence=.52),
+                  Box(83, 52, 153, 20, name='素材 149/1000', confidence=.96)]
+        task = SimpleNamespace(frame=np.zeros((1080, 1920, 3), np.uint8), ocr=lambda **_: labels)
+        self.assertEqual('素材', route_task.ScarletthornTask.inventory_header(task))
+        labels.append(Box(270, 52, 54, 20, name='武器', confidence=.95))
+        self.assertIsNone(route_task.ScarletthornTask.inventory_header(task))
+
     def run_flow(self, task):
         with patch.object(route_task, 'inventory_scroll_thumb', side_effect=task.thumb):
             task.open_scarletthorn_tracking_from_bag()
@@ -414,6 +427,75 @@ class TestGatheringInventoryFlow(unittest.TestCase):
         self.assertEqual(['item'], self.clicks(task))
         self.assertGreaterEqual(task.elapsed, 3.15)
 
+    def test_scrolling_waits_for_unknown_category_without_more_inputs(self):
+        for stage in ('cached', 'top', 'next'):
+            with self.subTest(stage=stage):
+                task = InventoryTask(state='materials', item_page=1 if stage != 'top' else 0)
+                if stage == 'cached':
+                    task._inventory_thumb_fraction = .25
+                elif stage == 'top':
+                    task.page, task.thumb_top = 4, 400
+                drag, read = task.drag_inventory_thumb, task.ocr
+                blank_until = [None]
+                def delayed_drag(thumb, target):
+                    drag(thumb, target)
+                    blank_until[0] = task.elapsed + .6
+                def ocr(*, frame, box):
+                    if ((box.x, box.y) == (35, 25) and blank_until[0] is not None
+                            and task.elapsed < blank_until[0]):
+                        return []
+                    return read(frame=frame, box=box)
+                task.drag_inventory_thumb, task.ocr = delayed_drag, ocr
+                with patch('time.monotonic', side_effect=lambda: task.elapsed), \
+                        patch.object(route_task, 'inventory_scroll_thumb', side_effect=task.thumb):
+                    self.assertEqual(11, task.open_scarletthorn_tracking_from_bag(open_tracking=False))
+                self.assertEqual(1, sum(e[0] == 'down' for e in task.interaction.events))
+                self.assertEqual(['item'], self.clicks(task))
+                self.assertGreaterEqual(task.elapsed, blank_until[0])
+
+    def test_cached_category_unknown_timeout_is_bounded_without_new_drag_or_click(self):
+        task = InventoryTask(state='materials', item_page=1)
+        task._inventory_thumb_fraction = .25
+        drag, read = task.drag_inventory_thumb, task.ocr
+        started = [None]
+        def delayed_drag(thumb, target):
+            drag(thumb, target)
+            started[0] = task.elapsed
+        def ocr(*, frame, box):
+            if (box.x, box.y) == (35, 25) and started[0] is not None:
+                return []
+            return read(frame=frame, box=box)
+        task.drag_inventory_thumb, task.ocr = delayed_drag, ocr
+        with patch('time.monotonic', side_effect=lambda: task.elapsed), \
+                patch.object(route_task, 'inventory_scroll_thumb', side_effect=task.thumb):
+            with self.assertRaisesRegex(RuntimeError, '未能识别.*分类'):
+                task.open_scarletthorn_tracking_from_bag(open_tracking=False)
+        self.assertGreaterEqual(task.elapsed - started[0], 2.99)
+        self.assertLessEqual(task.elapsed - started[0], 3.01)
+        self.assertEqual(1, sum(e[0] == 'down' for e in task.interaction.events))
+        self.assertEqual([], self.clicks(task))
+
+    def test_cached_explicit_other_category_stops_immediately(self):
+        task = InventoryTask(state='materials', item_page=1)
+        task._inventory_thumb_fraction = .25
+        drag, read = task.drag_inventory_thumb, task.ocr
+        started = [None]
+        def changed_drag(thumb, target):
+            drag(thumb, target)
+            started[0] = task.elapsed
+        def ocr(*, frame, box):
+            if (box.x, box.y) == (35, 25) and started[0] is not None:
+                return [Box(50, 35, 180, 35, name='武器 10/2000')]
+            return read(frame=frame, box=box)
+        task.drag_inventory_thumb, task.ocr = changed_drag, ocr
+        with patch('time.monotonic', side_effect=lambda: task.elapsed), \
+                patch.object(route_task, 'inventory_scroll_thumb', side_effect=task.thumb):
+            with self.assertRaisesRegex(RuntimeError, '分类发生变化'):
+                task.open_scarletthorn_tracking_from_bag(open_tracking=False)
+        self.assertEqual(started[0], task.elapsed)
+        self.assertEqual(1, sum(e[0] == 'down' for e in task.interaction.events))
+        self.assertEqual([], self.clicks(task))
+
     def test_partial_top_reset_at_181_is_rechecked_then_dragged_to_top(self):
         task = InventoryTask(state='materials', item_page=0)
         task.page, task.thumb_top = 4, 400
@@ -534,6 +616,66 @@ class TestInventoryRetryRecovery(unittest.TestCase):
 
 
 class TestInventoryOverlayRecovery(unittest.TestCase):
+    def test_overlay_closing_rechecks_the_screen_after_input_preparation(self):
+        for native in (False, True):
+            with self.subTest(native=native):
+                task = InventoryTask(state='map')
+                task._native_tracking = native
+                task.ocr = lambda **kwargs: ([Box(1480, 960, 250, 60, name='切换地图')]
+                    if task.state == 'map' and (kwargs['box'].x, kwargs['box'].y) == (1410, 925) else [])
+                task.prepare_input = lambda: setattr(task, 'state', 'world')
+                self.assertEqual('world', task.leave_overlays())
+                self.assertEqual([], [e for e in task.events if e[0] == 'key'])
+
+    def test_same_old_map_pixels_do_not_authorize_escape_when_title_ocr_flickers(self):
+        task = InventoryTask(state='selected_map')
+        task._native_tracking = True
+        task.overlay_stuck = True
+        reads = [0]
+        def ocr(*, frame, box):
+            if (box.x, box.y) == (1280, 0):
+                reads[0] += 1
+                if reads[0] <= 2:
+                    return [Box(1400, 40, 400, 60, name='红针晶簇富集区域')]
+            if (box.x, box.y) == (1410, 925):
+                return [Box(1480, 960, 250, 60, name='切换地图')]
+            return []
+        task.ocr = ocr
+        with patch('time.monotonic', side_effect=lambda: task.elapsed):
+            with self.assertRaisesRegex(RuntimeError, '界面|恢复'):
+                task.leave_overlays()
+        self.assertEqual(['esc'], [e[1] for e in task.events if e[0] == 'key'])
+
+    def test_same_old_inventory_does_not_authorize_escape_when_category_ocr_changes(self):
+        task = InventoryTask(state='materials')
+        task._native_tracking = True
+        task.overlay_stuck = True
+        reads = [0]
+        def header():
+            reads[0] += 1
+            return '素材' if reads[0] <= 2 else '武器'
+        task.inventory_header = header
+        with patch('time.monotonic', side_effect=lambda: task.elapsed):
+            with self.assertRaisesRegex(RuntimeError, '界面|恢复'):
+                task.leave_overlays()
+        self.assertEqual(['esc'], [e[1] for e in task.events if e[0] == 'key'])
+
+    def test_transient_world_after_escape_is_not_reported_as_overlay_closed(self):
+        task = InventoryTask(state='map')
+        task._native_tracking = True
+        task.ocr = lambda **kwargs: ([Box(1480, 960, 250, 60, name='切换地图')]
+            if task.state == 'map' and (kwargs['box'].x, kwargs['box'].y) == (1410, 925) else [])
+        original_sleep = task.sleep
+        def sleep(seconds):
+            original_sleep(seconds)
+            if task.state == 'world':
+                task.state = 'terminal'
+        task.sleep = sleep
+        with patch('time.monotonic', side_effect=lambda: task.elapsed):
+            with self.assertRaisesRegex(RuntimeError, '界面|恢复'):
+                task.leave_overlays()
+        self.assertEqual(['esc'], [e[1] for e in task.events if e[0] == 'key'])
+
     def test_native_close_waits_for_two_second_delayed_layer_changes(self):
         class DelayedLayers(InventoryTask):
             def __init__(self):
@@ -552,7 +694,7 @@ class TestInventoryOverlayRecovery(unittest.TestCase):
                 if self.pending and self.elapsed >= self.pending[1]:
                     self.state = self.pending[0]
                     self.pending = None
-                return self.frame
+                return super().next_frame()
 
             def send_key(self, key, **kwargs):
                 self.assert_no_duplicate_escape()
@@ -615,12 +757,12 @@ class TestInventoryOverlayRecovery(unittest.TestCase):
         self.assertEqual([], [e for e in task.events if e[0] == 'key'])
         self.assertLessEqual(task.elapsed, 8.01)
 
-    def test_a_stuck_verified_map_never_sends_more_than_six_escapes(self):
+    def test_a_stuck_verified_map_sends_only_one_escape_before_waiting(self):
         task = InventoryTask(state='map')
         task.overlay_stuck = True
         with self.assertRaisesRegex(RuntimeError, '界面|恢复'):
             task.leave_overlays()
-        self.assertEqual(['esc'] * 6, [e[1] for e in task.events if e[0] == 'key'])
+        self.assertEqual(['esc'], [e[1] for e in task.events if e[0] == 'key'])
 
     def test_safe_return_leaves_map_and_bag_before_opening_its_route_map(self):
         task = InventoryTask(state='tracking_map')

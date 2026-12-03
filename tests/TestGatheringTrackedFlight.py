@@ -1,67 +1,54 @@
-"""Offline relative-map geometry and bounded flight orchestration."""
+"""One optional short flight, followed by ground search; no game runtime."""
 
-from importlib import import_module
-from collections import deque
-from pathlib import Path
-from time import monotonic
 from types import SimpleNamespace
+from itertools import chain, cycle, repeat
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-import cv2
 import numpy as np
+import cv2
 from ok import Box, TaskDisabledException
-from tests.TestGatheringTracking import FeatureTask
+from ok.feature.FeatureSet import FeatureSet
 
-
-def module():
-    return import_module('src.task.gathering.tracked_flight')
+from src.task.gathering import tracked_flight
+from src.task.gathering.combat_guard import GatheringCombatEnded
+from src.task.gathering.minimap_tracking import TrackingObservation, MinimapTrackingError
 
 
 class FlightTask:
     def __init__(self):
         self.frame = np.zeros((720, 1280, 3), np.uint8)
-        self.state = 'world'
+        self.world = True
         self.events = []
         self.equipped = True
         self.flying = False
         self.climbing = False
-        self.error = None
-        self.map_layers = 1
-        self.remaining_layers = 0
+        self.phase = 'ground'
         self.executor = SimpleNamespace(interaction=SimpleNamespace(
-            move=lambda x, y: self.events.append(('pointer', x, y)),
             send_key_up=lambda key: self.events.append(('up', key)),
             mouse_up=lambda **kwargs: self.events.append(('mouse_up', kwargs))))
 
     def in_team_and_world(self):
-        return self.state == 'world'
-
-    def ocr(self, *, frame, box):
-        return [Box(1470, 985, 180, 30, name='切换地图')] if self.state == 'map' else []
+        return self.world
 
     def prepare_input(self):
         self.events.append(('prepare',))
 
     def send_key(self, key, **kwargs):
-        assert (self.events[-1] == ('prepare',) or
-                (self.events[-1][0] == 'pointer' and self.events[-2] == ('prepare',)))
+        assert next(event for event in reversed(self.events) if event[0] != 'frame') == ('prepare',)
+        if key in ('m', 'esc'):
+            raise AssertionError('Optional flight must never open/close a map')
         self.events.append(('key', key, kwargs.get('down_time')))
-        if key == 'm':
-            self.state = 'map'
-            self.remaining_layers = self.map_layers
-        elif key == 'esc':
-            assert self.state == 'map'
-            self.remaining_layers -= 1
-            self.state = 'world' if self.remaining_layers == 0 else 'map'
-        elif key == 't':
-            if self.error:
-                raise self.error
+        if key == 't':
             self.flying = True
+            self.phase = 'flight'
         elif key == 'space':
             self.flying = False
+            self.phase = 'glide'
 
     def next_frame(self):
+        self.events.append(('frame',))
         return self.frame
 
     def sleep(self, seconds):
@@ -76,7 +63,7 @@ class FlightTask:
         return None
 
     def wait_in_team_and_world(self, **kwargs):
-        return self.in_team_and_world()
+        return self.world
 
     def find_one(self, name, **kwargs):
         if name == 'scarletthorn_flight_equipped':
@@ -86,7 +73,7 @@ class FlightTask:
         raise AssertionError(name)
 
     def heading(self, frame):
-        return 0
+        return 0.
 
     def turn_camera(self, delta):
         self.events.append(('turn', delta))
@@ -99,379 +86,443 @@ class FlightTask:
 
     def mining_attack(self, duration, after_sleep):
         self.events.append(('attack', duration, after_sleep))
+        self.phase = 'landed'
 
     def defend_if_needed(self):
         return False
 
-    def read_position(self):
-        raise AssertionError('Flight must not use recorded coast coordinates')
-
-    route_anchor = read_position
-    map_registration = read_position
-    flight_hop = read_position
+    def log_info(self, text):
+        self.events.append(('log', text))
 
 
 class TestGatheringTrackedFlight(unittest.TestCase):
-    def hud(self, distance):
-        from src.task.gathering.minimap_tracking import TrackingObservation
-        return TrackingObservation((128., 124.), (128. + distance, 124.), 0., .99)
-
-    def test_lost_cart_after_landing_skips_second_flight_and_returns_to_ground_search(self):
-        from src.task.gathering.minimap_tracking import MinimapTrackingError
+    def test_nearby_source_bearing_can_start_walk_while_world_icons_overlap(self):
+        from src.task.gathering.tracked_flight import approach_distant_tracker
         task = FlightTask()
-        views = [self.hud(d) for d in (50, 50, 50, 50, 32, 32)]
-        views.append(MinimapTrackingError('矿车暂时被遮挡'))
-        with patch('src.task.gathering.minimap_tracking.read_minimap_tracking', side_effect=views):
-            self.assertTrue(module().approach_distant_tracker(task))
-        self.assertEqual(1, sum(e[:2] == ('key', 't') for e in task.events))
-        self.assertFalse(task._flight_in_progress)
+        task._nearby_source_bearing = 90.
+        with patch('src.task.gathering.tracked_flight._rough_target', return_value=None):
+            self.assertFalse(approach_distant_tracker(task))
+        keys = [e for e in task.events if e[0] == 'key']
+        self.assertTrue(any(e[1] == 'd' for e in keys))
+        self.assertLessEqual(sum(e[2] for e in keys), 8)
+        self.assertNotIn('t', [e[1] for e in keys])
 
-    def test_normal_hud_flight_uses_no_large_map_before_or_after_landing(self):
-        task = FlightTask()
-        views = [self.hud(d) for d in (40, 40, 40, 40, 18, 18)]
-        with patch('src.task.gathering.minimap_tracking.read_minimap_tracking', side_effect=views), \
-                patch('src.task.gathering.tracked_flight.read_map_relative',
-                      side_effect=AssertionError('HUD flight must not open map')):
-            self.assertTrue(module().approach_distant_tracker(task))
-        self.assertEqual(1, sum(e[:2] == ('key', 't') for e in task.events))
-        self.assertFalse(any(e[0] == 'key' and e[1] in ('m', 'esc') for e in task.events))
+    def hud(self, distance=40, heading=0):
+        return TrackingObservation((128., 124.), (128. + distance, 124.), heading, .99)
 
-    def test_edge_clamping_requires_terrain_evidence_for_each_further_hop(self):
-        task = FlightTask()
-        with patch('src.task.gathering.minimap_tracking.read_minimap_tracking', return_value=self.hud(60)), \
-                patch('src.task.gathering.minimap_tracking.minimap_terrain_motion',
-                      side_effect=[(0., 0.), (-2., 0.), (0., 0.), (-2., 0.)]):
-            self.assertTrue(module().approach_distant_tracker(task))
-        self.assertEqual(2, sum(e[:2] == ('key', 't') for e in task.events))
-        self.assertFalse(any(e[:2] == ('key', 'm') for e in task.events))
-
-    def test_unknown_or_stationary_edge_terrain_never_authorizes_second_hop(self):
-        for flow in (None, (0., 0.)):
-            with self.subTest(flow=flow):
-                task = FlightTask()
-                with patch('src.task.gathering.minimap_tracking.read_minimap_tracking', return_value=self.hud(60)), \
-                        patch('src.task.gathering.minimap_tracking.minimap_terrain_motion', return_value=flow):
-                    with self.assertRaises(RuntimeError):
-                        module().approach_distant_tracker(task)
-                self.assertEqual(1, sum(e[:2] == ('key', 't') for e in task.events))
-                self.assertFalse(any(e[:2] == ('key', 'm') for e in task.events))
-
-    def test_initial_hud_failure_uses_only_one_map_and_compares_bearing_not_distance(self):
-        from src.task.gathering.minimap_tracking import MinimapTrackingError
-        task = FlightTask()
-        views = [MinimapTrackingError('occluded')] + [self.hud(d) for d in (40, 40, 40, 40, 18, 18)]
-        with patch('src.task.gathering.minimap_tracking.read_minimap_tracking', side_effect=views), \
-                patch('src.task.gathering.tracked_flight.read_map_relative', return_value=self.vector(1)) as map_read:
-            self.assertTrue(module().approach_distant_tracker(task))
-        self.assertEqual(1, map_read.call_count)
-        self.assertEqual(1, sum(e[:2] == ('key', 'm') for e in task.events))
-        self.assertEqual(1, sum(e[:2] == ('key', 't') for e in task.events))
-
-    def test_failed_initial_map_correction_cannot_start_flight(self):
-        from src.task.gathering.minimap_tracking import MinimapTrackingError
-        task = FlightTask()
+    def run_flight(self, task, views=None):
         with patch('src.task.gathering.minimap_tracking.read_minimap_tracking',
-                   side_effect=[MinimapTrackingError('occluded'), self.hud(40), self.hud(40)]), \
-                patch('src.task.gathering.tracked_flight.read_map_relative', return_value=None) as map_read:
-            self.assertFalse(module().approach_distant_tracker(task))
-        self.assertEqual(1, map_read.call_count)
-        self.assertFalse(any(e[:2] == ('key', 't') for e in task.events))
+                   side_effect=views if views is not None else [self.hud(), self.hud()]) as reader, \
+                patch('src.task.gathering.minimap_tracking.minimap_terrain_motion',
+                      side_effect=AssertionError('Flight does not require terrain flow')):
+            result = tracked_flight.approach_distant_tracker(task)
+        return result, reader.call_count
 
-    def test_late_map_open_is_not_rejected_after_first_two_world_frames(self):
-        class SlowMapTask(FlightTask):
-            def __init__(self):
-                super().__init__()
-                self.pending = deque()
-
-            def send_key(self, key, **kwargs):
-                super().send_key(key, **kwargs)
-                if key == 'm':
-                    self.state = 'world'
-                    self.pending = deque(('world', 'world', 'world', 'unknown', 'map'))
-
-            def next_frame(self):
-                if self.pending:
-                    self.state = self.pending.popleft()
-                return self.frame
-
-        task = SlowMapTask()
-        expected = self.vector(20)
-        with patch('src.task.gathering.tracked_flight.read_map_relative', return_value=expected):
-            self.assertEqual(expected, module()._world_vector(task))
-        self.assertEqual('world', task.state)
-        self.assertEqual(['m', 'esc'], [e[1] for e in task.events if e[0] == 'key'])
-
-    def vector(self, distance):
-        return module().MapVector((900., 540.), (900. + distance, 540.))
-
-    def wall_task(self):
-        class WallTask(FlightTask):
-            def __init__(self):
-                super().__init__()
-                self.wall_seen = False
-                self.last_probe = None
-                self.camera_angle = 0.
-
-            def send_key(self, key, **kwargs):
-                super().send_key(key, **kwargs)
-                if key in ('w', 's'):
-                    self.last_probe = key
-
-            def leave_wall_if_climbing(self):
-                if self.last_probe == 'w' and not self.wall_seen:
-                    self.wall_seen = True
-                    return True  # The actual method has already sent X and verified exit.
-                return False
-
-            def heading(self, frame):
-                return (self.camera_angle + (180 if self.last_probe == 's' else 0)) % 360
-
-            def turn_camera(self, delta):
-                super().turn_camera(delta)
-                self.camera_angle = (self.camera_angle + delta * .1) % 360
-
-        return WallTask()
-
-    def test_first_wall_exit_backs_away_then_aligns_from_reverse_heading(self):
-        task = self.wall_task()
-        self.assertTrue(module()._align(task, 333, monotonic() + 10))
-        keys = [event for event in task.events if event[0] == 'key']
-        self.assertEqual(1, sum(event[1] == 'w' for event in keys))
-        self.assertTrue(any(event[1] == 's' for event in keys))
-        self.assertLessEqual(sum(event[2] for event in keys if event[1] == 's'), .5)
-        self.assertLessEqual(abs((333 - task.camera_angle + 180) % 360 - 180), 12)
-
-    def test_backaway_alone_does_not_prove_alignment_or_allow_unbounded_retreat(self):
-        task = self.wall_task()
-        with self.assertRaises(RuntimeError):
-            module()._align(task, 180, monotonic() + 10)
-        self.assertLessEqual(sum(event[2] for event in task.events
-                                 if event[:2] == ('key', 's')), .5)
-
-    def test_unsafe_repeat_climb_stops_without_takeoff_and_releases(self):
-        task = self.wall_task()
-        task.is_climbing = lambda: task.last_probe == 's'
-        with patch('src.task.gathering.minimap_tracking.read_minimap_tracking', return_value=self.hud(40)):
-            with self.assertRaises(RuntimeError):
-                module().approach_distant_tracker(task)
-        self.assertFalse(any(event[:2] == ('key', 't') for event in task.events))
-        self.assertIn(('up', 's'), task.events)
-
-    def test_takeoff_rechecks_equipment_and_climbing_before_t(self):
-        for equipped, climbing in ((False, False), (True, True)):
-            with self.subTest(equipped=equipped, climbing=climbing):
-                task = FlightTask()
-                task.equipped, task.climbing = equipped, climbing
-                with self.assertRaises(RuntimeError):
-                    module()._hop(task, .2)
-                self.assertFalse(any(event[:2] == ('key', 't') for event in task.events))
-
-    def test_cancellation_during_backaway_propagates_and_releases(self):
-        task = self.wall_task()
-        original = task.send_key
-        error = TaskDisabledException('cancel backaway')
-        def send_key(key, **kwargs):
-            if key == 's':
-                raise error
-            return original(key, **kwargs)
-        task.send_key = send_key
-        with patch('src.task.gathering.minimap_tracking.read_minimap_tracking', return_value=self.hud(40)):
-            with self.assertRaises(TaskDisabledException) as caught:
-                module().approach_distant_tracker(task)
-        self.assertIs(error, caught.exception)
-        self.assertIn(('up', 's'), task.events)
-
-    def test_near_or_unreadable_target_returns_world_without_flight(self):
-        for vector in (self.vector(20), None):
-            with self.subTest(vector=vector):
-                task = FlightTask()
-                with patch('src.task.gathering.tracked_flight.read_map_relative', return_value=vector):
-                    self.assertFalse(module().approach_distant_tracker(task))
-                self.assertEqual('world', task.state)
-                self.assertFalse(any(e[:2] == ('key', 't') for e in task.events))
-
-    def test_short_flights_release_and_check_relative_progress_and_settling(self):
+    def test_far_target_flies_once_and_immediately_returns_after_safe_landing(self):
         task = FlightTask()
-        views = [self.hud(d) for d in (40, 40, 40, 40, 32, 32, 32, 32, 18, 18)]
-        with patch('src.task.gathering.minimap_tracking.read_minimap_tracking', side_effect=views):
-            self.assertTrue(module().approach_distant_tracker(task))
-        self.assertEqual('world', task.state)
-        self.assertEqual(2, sum(e[:2] == ('key', 't') for e in task.events))
-        self.assertEqual(2, sum(e[:2] == ('key', 'space') for e in task.events))
-        self.assertEqual(2, sum(e[0] == 'attack' for e in task.events))
+        result, reads = self.run_flight(task)
+        self.assertTrue(result)
+        self.assertEqual(2, reads, 'No cart/direction/distance check is allowed after alignment or landing')
+        self.assertEqual(1, sum(e[:2] == ('key', 't') for e in task.events))
+        self.assertEqual(1, sum(e[:2] == ('key', 'space') for e in task.events))
+        self.assertFalse(task._flight_in_progress)
+        self.assertEqual('landed', task.phase)
         self.assertIn(('up', 't'), task.events)
         self.assertIn(('mouse_up', {'key': 'left'}), task.events)
-        self.assertFalse(any(e[:2] == ('key', 'm') for e in task.events))
+        self.assertAlmostEqual(.08, sum(e[2] for e in task.events
+                                        if e[0] == 'key' and e[1] in 'wasd'))
 
-    def test_stall_or_unsettled_flight_is_not_success(self):
-        for distances in ((40, 40), (32, 28, 30, 26, 28, 24)):
-            with self.subTest(distances=distances):
+    def test_missing_or_unstable_cart_skips_flight_without_map(self):
+        for views in (repeat(MinimapTrackingError('矿车被遮挡')),
+                      cycle([self.hud(), TrackingObservation((128., 124.), (128., 164.), 0., .99)])):
+            with self.subTest(views=views):
                 task = FlightTask()
-                with patch('src.task.gathering.minimap_tracking.read_minimap_tracking',
-                           side_effect=[self.hud(d) for d in (40, 40, 40, 40) + distances]):
-                    with self.assertRaises(RuntimeError):
-                        module().approach_distant_tracker(task)
-                self.assertEqual('world', task.state)
-                self.assertEqual(1, sum(e[:2] == ('key', 't') for e in task.events))
+                result, _ = self.run_flight(task, views)
+                self.assertFalse(result)
+                self.assertFalse(any(e[0] == 'key' for e in task.events))
 
-    def test_not_equipped_falls_back_without_takeoff(self):
+    def test_character_turning_does_not_invalidate_a_stable_target_bearing(self):
+        task = FlightTask()
+        result, reads = self.run_flight(task, [self.hud(heading=345), self.hud(heading=279)])
+        self.assertTrue(result)
+        self.assertEqual(2, reads)
+
+    def test_real_edge_hud_pair_keeps_bearing_despite_character_turning(self):
+        root = Path(__file__).resolve().parents[1]
+        frames = []
+        for number in (2, 12):
+            crop = cv2.imread(str(root / f'tests/images/gathering/scarletthorn-minimap-edge-view-{number:02d}.png'))
+            self.assertIsNotNone(crop)
+            canvas = np.zeros((1080, 1920, 3), np.uint8)
+            canvas[20:225, 20:235] = crop
+            frames.append(canvas)
+        task = FlightTask()
+        source = iter(frames)
+        task.next_frame = lambda: setattr(task, 'frame', next(source))
+        features = FeatureSet(False, None, .002, .002, template_folder=str(root / 'assets/templates'))
+        task.executor.feature_set = features
+        task.find_feature = lambda name, *, frame, **kw: features.find_feature(frame, name, **kw)
+        target = tracked_flight._rough_target(task)
+        self.assertIsNotNone(target)
+        self.assertTrue(50 <= target[0] <= 60)
+        self.assertTrue(75 <= target[1] <= 90)
+
+    def test_centered_target_needs_no_approach(self):
+        for equipped in (True, False):
+            with self.subTest(equipped=equipped):
+                task = FlightTask()
+                task.equipped = equipped
+                result, _ = self.run_flight(task, [self.hud(4), self.hud(4)])
+                self.assertFalse(result)
+                self.assertFalse(any(e[0] == 'key' for e in task.events))
+
+    def test_missing_equipment_reads_target_then_walks_in_camera_relative_direction(self):
+        for facing, expected in ((0, 'w'), (90, 'a'), (180, 's'), (270, 'd')):
+            with self.subTest(facing=facing):
+                task = FlightTask()
+                task.equipped = False
+                task.heading = lambda _, facing=facing: facing
+                result, reads = self.run_flight(task, repeat(self.hud(40)))
+                self.assertFalse(result)
+                self.assertGreater(reads, 2)
+                keys = [e for e in task.events if e[0] == 'key']
+                self.assertEqual('w', keys[0][1])  # Expose the current camera's W direction.
+                main_steps = [e for e in keys if e[2] > .08]
+                self.assertTrue(main_steps)
+                self.assertTrue(all(e[1] == expected for e in main_steps))
+                self.assertLessEqual(len(keys), 12)
+                self.assertGreater(sum(e[2] for e in keys), 8)
+                self.assertLessEqual(sum(e[2] for e in keys), 10 + 1e-9)
+
+    def test_middle_distance_marker_can_stay_fixed_while_walking_up_to_ten_seconds(self):
         task = FlightTask()
         task.equipped = False
-        with patch('src.task.gathering.minimap_tracking.read_minimap_tracking', return_value=self.hud(40)):
-            self.assertFalse(module().approach_distant_tracker(task))
-        self.assertEqual('world', task.state)
+        result, reads = self.run_flight(task, repeat(self.hud(33.9)))
+        self.assertFalse(result)
+        self.assertGreater(reads, 2)
+        self.assertLessEqual(reads, 10)
+        self.assertAlmostEqual(10, sum(e[2] for e in task.events if e[0] == 'key'))
         self.assertFalse(any(e[:2] == ('key', 't') for e in task.events))
 
-    def test_cancel_propagates_same_exception_and_releases_inputs(self):
+    def test_middle_distance_stops_at_the_first_fresh_near_circle(self):
         task = FlightTask()
-        task.error = TaskDisabledException('cancel')
-        with patch('src.task.gathering.minimap_tracking.read_minimap_tracking', return_value=self.hud(40)):
-            with self.assertRaises(TaskDisabledException) as caught:
-                module().approach_distant_tracker(task)
-        self.assertIs(task.error, caught.exception)
+        task.equipped = False
+        views = [self.hud(33.9), self.hud(33.9), self.hud(18), self.hud(18)]
+        result, reads = self.run_flight(task, views)
+        self.assertFalse(result)
+        self.assertEqual(4, reads)
+        keys = [e for e in task.events if e[0] == 'key']
+        self.assertEqual([.08, 1.46, 1.46], [e[2] for e in keys])
+        self.assertAlmostEqual(3, sum(e[2] for e in keys))
+
+    def test_middle_distance_refreshes_bearing_and_logs_forward_direction(self):
+        task = FlightTask()
+        task.equipped = False
+        south = TrackingObservation((128., 124.), (128., 158.), 0., .99)
+        views = [self.hud(34), self.hud(34), south, south, self.hud(18), self.hud(18)]
+        result, reads = self.run_flight(task, views)
+        self.assertFalse(result)
+        self.assertEqual(6, reads)
+        main = [e[1] for e in task.events if e[0] == 'key' and e[2] > .08]
+        self.assertEqual(['w', 'w', 'd', 'd'], main)
+        self.assertTrue(any('90.0' in e[1] and 'W前向0.0' in e[1] and '（d）' in e[1]
+                            for e in task.events if e[0] == 'log'))
+
+    def test_middle_distance_hands_off_when_ore_appears_between_short_steps(self):
+        task = FlightTask()
+        task.equipped = False
+        with patch('src.task.gathering.ore_vision.find_visible_ore',
+                   side_effect=[[], [], [], [Box(700, 500, 90, 180)]]):
+            result, _ = self.run_flight(task, repeat(self.hud(34)))
+        self.assertFalse(result)
+        self.assertEqual([.08, 1.46], [e[2] for e in task.events if e[0] == 'key'])
+
+    def test_stable_edge_direction_continues_without_requiring_distance_progress(self):
+        task = FlightTask()
+        task.equipped = False
+        result, reads = self.run_flight(task, repeat(self.hud(80)))
+        self.assertFalse(result)
+        held = sum(e[2] for e in task.events if e[0] == 'key')
+        self.assertGreaterEqual(held, 15)
+        self.assertLessEqual(held, 24 + 1e-9)
+        self.assertLessEqual(reads, 14)
+        self.assertFalse(any(e[:2] == ('key', 't') for e in task.events))
+
+    def test_equipped_edge_target_leaves_beacon_before_its_only_longer_flight(self):
+        task = FlightTask()
+        def observe(*args):
+            self.assertEqual('ground', task.phase, 'Landing may not require a cart update')
+            return self.hud(80)
+        result, _ = self.run_flight(task, observe)
+        self.assertTrue(result)
+        takeoff = next(i for i, e in enumerate(task.events) if e[:2] == ('key', 't'))
+        held_before = sum(e[2] for e in task.events[:takeoff]
+                          if e[0] == 'key' and e[1] in 'wasd')
+        self.assertGreaterEqual(held_before, 10)
+        self.assertLessEqual(held_before, 13)
+        self.assertEqual(1, sum(e[:2] == ('key', 't') for e in task.events))
+        self.assertGreater(max(e[1] for e in task.events if e[0] == 'sleep'), .8)
+
+    def test_edge_cart_still_missing_after_one_short_segment_hands_off_to_search(self):
+        task = FlightTask()
+        task.equipped = False
+        result, reads = self.run_flight(task, chain([self.hud(80), self.hud(80)],
+                                       repeat(MinimapTrackingError('矿车仍不可见'))))
+        self.assertFalse(result)
+        self.assertGreater(reads, 4)
+        self.assertLessEqual(reads, 26)
+        keys = [e for e in task.events if e[0] == 'key']
+        self.assertEqual([.08, 2., 2., .08, 2.], [e[2] for e in keys])
+        self.assertTrue(any('仍' in e[1] and '环搜' in e[1] for e in task.events if e[0] == 'log'))
+
+    def test_temporary_marker_miss_resamples_before_further_coarse_walking(self):
+        task = FlightTask()
+        task.equipped = False
+        views = chain([self.hud(80), self.hud(80), MinimapTrackingError('箭头短时抖动')],
+                      repeat(self.hud(80, heading=180)))
+        result, reads = self.run_flight(task, views)
+        self.assertFalse(result)
+        held = sum(e[2] for e in task.events if e[0] == 'key')
+        self.assertGreater(held, 15)
+        self.assertLessEqual(held, 24 + 1e-9)
+        self.assertGreater(reads, 4)
+
+    def test_visible_ore_stops_coarse_movement_before_any_step(self):
+        task = FlightTask()
+        task.equipped = False
+        with patch('src.task.gathering.ore_vision.find_visible_ore', return_value=[Box(700, 500, 90, 180)]):
+            result, _ = self.run_flight(task, repeat(self.hud(80)))
+        self.assertFalse(result)
+        self.assertFalse(any(e[0] == 'key' for e in task.events))
+
+    def test_near_but_not_centered_target_walks_before_search(self):
+        task = FlightTask()
+        result, reads = self.run_flight(task, [self.hud(15), self.hud(15)])
+        self.assertFalse(result)
+        self.assertEqual(2, reads)
+        keys = [e for e in task.events if e[0] == 'key']
+        self.assertTrue(keys)
+        self.assertTrue(all(e[1] == 'w' for e in keys))
+        self.assertAlmostEqual(1, sum(e[2] for e in keys))
+
+    def test_coarse_ground_hands_off_after_leaving_a_wall(self):
+        task = FlightTask()
+        task.equipped = False
+        task.leave_wall_if_climbing = lambda: True
+        result, reads = self.run_flight(task, [self.hud(75), self.hud(75)])
+        self.assertFalse(result)
+        self.assertEqual(2, reads)
+        self.assertEqual([('key', 'w', .08)], [e for e in task.events if e[0] == 'key'])
+
+    def test_boundary_return_value_is_not_a_combat_resume_protocol(self):
+        task = FlightTask()
+        task.defend_if_needed = lambda: True
+        result, reads = self.run_flight(task)
+        self.assertTrue(result)
+        self.assertEqual(2, reads)
+        self.assertEqual(1, sum(e[:2] == ('key', 't') for e in task.events))
+
+    def test_target_retries_a_transient_miss_until_two_fresh_bearings_agree(self):
+        task = FlightTask()
+        with patch('src.task.gathering.minimap_tracking.read_minimap_tracking',
+                   side_effect=[MinimapTrackingError('brief miss'), self.hud(80), self.hud(80)]) as reader:
+            self.assertEqual((0., 80.), tracked_flight._rough_target(task))
+        self.assertEqual(3, reader.call_count)
+
+    def test_target_retry_window_is_bounded_when_fake_sleep_does_not_advance_time(self):
+        task = FlightTask()
+        with patch('src.task.gathering.minimap_tracking.read_minimap_tracking',
+                   side_effect=MinimapTrackingError('still missing')) as reader:
+            self.assertIsNone(tracked_flight._rough_target(task))
+        self.assertGreater(reader.call_count, 2)
+        self.assertLessEqual(reader.call_count, 12)
+        self.assertLessEqual(sum(e[1] for e in task.events if e[0] == 'sleep'), 2.5)
+
+    def test_target_pair_finishing_after_sampling_deadline_is_not_accepted(self):
+        task = FlightTask()
+        now = [0.]
+        def observe(*args):
+            now[0] += 1.4
+            return self.hud(80)
+        with patch('src.task.gathering.tracked_flight.monotonic', side_effect=lambda: now[0]), \
+                patch('src.task.gathering.minimap_tracking.read_minimap_tracking', side_effect=observe):
+            self.assertIsNone(tracked_flight._rough_target(task))
+
+    def test_target_retry_does_not_swallow_capture_causes_or_cancellation(self):
+        caused = MinimapTrackingError('capture failed')
+        caused.__cause__ = ValueError('surface lost')
+        for error in (caused, TaskDisabledException('stop sampling')):
+            with self.subTest(error=error):
+                task = FlightTask()
+                with patch('src.task.gathering.minimap_tracking.read_minimap_tracking', side_effect=error):
+                    with self.assertRaises(type(error)) as caught:
+                        tracked_flight._rough_target(task)
+                self.assertIs(error, caught.exception)
+
+    def test_combat_ended_signal_propagates_from_each_ground_action_boundary_and_releases(self):
+        for equipped, boundary in ((False, 1), (False, 2), (False, 3), (True, 2)):
+            with self.subTest(equipped=equipped, boundary=boundary):
+                task = FlightTask()
+                task.equipped = equipped
+                stopped = GatheringCombatEnded('fight ended; caller must reenter')
+                checks = [0]
+                def defend():
+                    checks[0] += 1
+                    if checks[0] == boundary:
+                        task.events.append(('combat_ended',))
+                        raise stopped
+                task.defend_if_needed = defend
+                with patch('src.task.gathering.minimap_tracking.read_minimap_tracking',
+                           return_value=self.hud()) as reader:
+                    with self.assertRaises(GatheringCombatEnded) as caught:
+                        tracked_flight.approach_distant_tracker(task)
+                self.assertIs(stopped, caught.exception)
+                marker = task.events.index(('combat_ended',))
+                self.assertFalse(any(e[0] == 'key' for e in task.events[marker:]))
+                self.assertLessEqual(reader.call_count, 2)
+                self.assertEqual(set(('w', 'a', 's', 'd', 't', 'space')),
+                                 {e[1] for e in task.events if e[0] == 'up'})
+                self.assertIn(('mouse_up', {'key': 'left'}), task.events)
+
+    def test_reentry_reads_the_current_hud_instead_of_resuming_the_previous_bearing(self):
+        task = FlightTask()
+        task.equipped = False
+        stopped = GatheringCombatEnded('restart from current HUD')
+        checks = [0]
+        def defend():
+            checks[0] += 1
+            if checks[0] == 3:
+                raise stopped
+        task.defend_if_needed = defend
+        with self.assertRaises(GatheringCombatEnded):
+            self.run_flight(task, repeat(self.hud(80)))
+        task.events.clear()
+        task.defend_if_needed = lambda: None
+        task.heading = lambda _: 180.
+        south = TrackingObservation((128., 124.), (128., 204.), 180., .99)
+        result, _ = self.run_flight(task, repeat(south))
+        self.assertFalse(result)
+        self.assertTrue(any(e[0] == 'key' and e[1] == 'a' for e in task.events))
+        self.assertTrue(all(e[1] == 'a' for e in task.events if e[0] == 'key' and e[2] > .08))
+
+    def test_slow_noncombat_check_still_exhausts_ground_deadline_before_input(self):
+        task = FlightTask()
+        now = [0.]
+        def defend():
+            now[0] += 100
+            return False
+        task.defend_if_needed = defend
+        with patch('src.task.gathering.tracked_flight.monotonic', side_effect=lambda: now[0]):
+            self.assertIsNone(tracked_flight._coarse_ground_approach(task, (0., 80.)))
+        self.assertFalse(any(e[0] == 'key' for e in task.events))
+
+    def test_source_hint_is_not_used_after_a_combat_ended_signal(self):
+        task = FlightTask()
+        task._nearby_source_bearing = 90.
+        stopped = GatheringCombatEnded('outer layer clears the hint')
+        task.defend_if_needed = lambda: (_ for _ in ()).throw(stopped)
+        with patch('src.task.gathering.tracked_flight._rough_target', return_value=None) as reader:
+            with self.assertRaises(GatheringCombatEnded) as caught:
+                tracked_flight.approach_distant_tracker(task)
+        self.assertIs(stopped, caught.exception)
+        reader.assert_not_called()
+        self.assertFalse(any(e[0] == 'key' for e in task.events))
+
+    def test_coarse_ground_cancellation_propagates_and_releases(self):
+        task = FlightTask()
+        task.equipped = False
+        task.heading = lambda _: 270.
+        original = task.send_key
+        stopped = TaskDisabledException('ground cancel')
+        def send_key(key, **kwargs):
+            if key == 'd':
+                raise stopped
+            original(key, **kwargs)
+        task.send_key = send_key
+        with self.assertRaises(TaskDisabledException) as caught:
+            self.run_flight(task, [self.hud(75), self.hud(75)])
+        self.assertIs(stopped, caught.exception)
+        self.assertIn(('up', 'd'), task.events)
+        self.assertFalse(any(e[:2] == ('key', 't') for e in task.events))
+
+    def test_unreadable_heading_skips_flight_only_on_safe_ground(self):
+        task = FlightTask()
+        task.heading = lambda _: (_ for _ in ()).throw(RuntimeError('朝向未确认'))
+        result, _ = self.run_flight(task)
+        self.assertFalse(result)
+        self.assertFalse(any(e[:2] == ('key', 't') for e in task.events))
+
+    def test_missing_cart_after_takeoff_is_not_read_and_cannot_block_landing(self):
+        task = FlightTask()
+        result, reads = self.run_flight(task, [self.hud(40), self.hud(40),
+                                             MinimapTrackingError('落地后矿车消失')])
+        self.assertTrue(result)
+        self.assertEqual(2, reads)
+        self.assertEqual(1, sum(e[:2] == ('key', 't') for e in task.events))
+
+    def test_no_progress_and_changed_direction_after_flight_are_not_gates(self):
+        task = FlightTask()
+        result, reads = self.run_flight(task, [self.hud(40), self.hud(40), self.hud(-40)])
+        self.assertTrue(result)
+        self.assertEqual(2, reads)
+
+    def test_unknown_world_or_climbing_does_not_masquerade_as_safe_skip(self):
+        for world, climbing in ((False, False), (True, True)):
+            with self.subTest(world=world, climbing=climbing):
+                task = FlightTask()
+                task.world, task.climbing = world, climbing
+                with self.assertRaises(RuntimeError):
+                    self.run_flight(task, [MinimapTrackingError('矿车不可见')])
+                self.assertFalse(any(e[:2] == ('key', 't') for e in task.events))
+
+    def test_unconfirmed_takeoff_stops_and_releases(self):
+        task = FlightTask()
+        original = task.find_one
+        task.find_one = lambda name, **kw: None if name == 'scarletthorn_in_flight' else original(name, **kw)
+        with self.assertRaises(RuntimeError):
+            self.run_flight(task)
         self.assertIn(('up', 'space'), task.events)
 
-    def test_unknown_map_is_not_blindly_closed(self):
+    def test_landing_requires_restored_controls_and_world(self):
+        for failure in ('equipment', 'world'):
+            with self.subTest(failure=failure):
+                task = FlightTask()
+                original = task.mining_attack
+                def attack(*args, **kwargs):
+                    original(*args, **kwargs)
+                    if failure == 'equipment':
+                        task.equipped = False
+                    else:
+                        task.world = False
+                task.mining_attack = attack
+                with self.assertRaises(RuntimeError):
+                    self.run_flight(task)
+                self.assertTrue(task._flight_in_progress)
+
+    def test_combat_error_and_cancellation_propagate_unchanged(self):
+        for error in (RuntimeError('战斗失败'), TaskDisabledException('stop')):
+            with self.subTest(error=error):
+                task = FlightTask()
+                task.defend_if_needed = lambda: (_ for _ in ()).throw(error)
+                with self.assertRaises(type(error)) as caught:
+                    self.run_flight(task)
+                self.assertIs(error, caught.exception)
+                self.assertIn(('up', 'w'), task.events)
+
+    def test_midair_cancellation_releases_without_issuing_more_actions(self):
         task = FlightTask()
-        task.ocr = lambda **kwargs: []
-        with self.assertRaises(RuntimeError):
-            module().approach_distant_tracker(task)
-        self.assertFalse(any(e[:2] == ('key', 'esc') for e in task.events))
-        self.assertEqual([3], [e[1] for e in task.events if e[0] == 'wait'])
-
-    def test_open_and_close_wait_through_unknown_transition_without_extra_keys(self):
-        class TransitionTask(FlightTask):
-            def __init__(self):
-                super().__init__()
-                self.pending = deque()
-
-            def send_key(self, key, **kwargs):
-                super().send_key(key, **kwargs)
-                if key in ('m', 'esc'):
-                    destination = self.state
-                    self.state = 'unknown'
-                    self.pending = deque(('unknown', 'unknown', destination))
-
-            def next_frame(self):
-                if self.pending:
-                    self.state = self.pending.popleft()
-                    self.events.append(('observed', self.state))
-                return self.frame
-
-        task = TransitionTask()
-        with patch('src.task.gathering.tracked_flight.read_map_relative', return_value=self.vector(20)):
-            self.assertFalse(module().approach_distant_tracker(task))
-        self.assertEqual('world', task.state)
-        self.assertEqual(['m', 'esc'], [e[1] for e in task.events if e[0] == 'key'])
-        self.assertEqual(4, task.events.count(('observed', 'unknown')))
-
-    def test_three_verified_map_layers_are_closed_then_world_is_observed(self):
-        task = FlightTask()
-        task.map_layers = 3
-        with patch('src.task.gathering.tracked_flight.read_map_relative', return_value=self.vector(20)):
-            self.assertFalse(module().approach_distant_tracker(task))
-        self.assertEqual('world', task.state)
-        self.assertEqual(3, sum(e[:2] == ('key', 'esc') for e in task.events))
-
-    def test_cancel_during_map_observation_does_not_send_extra_escape(self):
-        task = FlightTask()
-        error = TaskDisabledException('stop map')
-        with patch('src.task.gathering.tracked_flight.read_map_relative', side_effect=error):
-            with self.assertRaises(TaskDisabledException) as caught:
-                module().approach_distant_tracker(task)
-        self.assertIs(error, caught.exception)
-        self.assertFalse(any(e[:2] == ('key', 'esc') for e in task.events))
-        self.assertIn(('up', 't'), task.events)
-
-    def test_cancel_during_map_recovery_takes_precedence_over_read_error(self):
-        task = FlightTask()
-        error = TaskDisabledException('cancel recovery')
-        original_key = task.send_key
-        def send_key(key, **kwargs):
-            if key == 'esc':
-                raise error
-            return original_key(key, **kwargs)
-        task.send_key = send_key
-        with patch('src.task.gathering.tracked_flight.read_map_relative',
-                   side_effect=ValueError('bad read')):
-            with self.assertRaises(TaskDisabledException) as caught:
-                module().approach_distant_tracker(task)
-        self.assertIs(error, caught.exception)
-        self.assertIn(('up', 't'), task.events)
-
-    def test_confirmed_near_minimap_skips_large_map_and_flight(self):
-        from src.task.gathering.minimap_tracking import TrackingObservation
-        task = FlightTask()
-        close = TrackingObservation((128., 124.), (143., 124.), 0., .99)
-        with patch('src.task.gathering.minimap_tracking.read_minimap_tracking', return_value=close), \
-                patch('src.task.gathering.tracked_flight.read_map_relative') as map_read:
-            self.assertFalse(module().approach_distant_tracker(task))
-        map_read.assert_not_called()
-        self.assertEqual('world', task.state)
-        self.assertFalse(any(event[0] == 'key' for event in task.events))
-
-    def test_real_panned_maps_give_same_frame_relative_vector(self):
-        root = Path(__file__).resolve().parents[1]
-        for name, expected in (
-                ('scarletthorn-map-tracking-panned.png', (-94.43, 81.31)),
-                ('scarletthorn-map-tracking-basket-independent-1080.png', (84.35, -6.70)),
-                ('scarletthorn-map-tracking-selected-1080.png', (-114.19, 26.76))):
-            with self.subTest(name=name):
-                task = FeatureTask()
-                task.frame = cv2.imread(str(root / 'tests/images/gathering' / name))
-                vector = module().read_map_relative(task, task.frame)
-                self.assertIsNotNone(vector)
-                self.assertAlmostEqual(expected[0], vector.delta[0], delta=2)
-                self.assertAlmostEqual(expected[1], vector.delta[1], delta=2)
-
-    def test_real_world_or_map_without_cart_has_no_vector(self):
-        root = Path(__file__).resolve().parents[1]
-        for name in ('scarletthorn-world-720.png', 'scarletthorn-map-720.png'):
-            task = FeatureTask()
-            task.frame = cv2.imread(str(root / 'tests/images/gathering' / name))
-            self.assertIsNone(module().read_map_relative(task, task.frame))
-
-    def test_plain_map_source_and_independent_capture_supply_relative_vectors(self):
-        root = Path(__file__).resolve().parents[1]
-        for path, delta in (
-                ('ok_templates/scarletthorn-map-tracking-plain-local-1080.png', (48.50, -23.91)),
-                ('tests/images/gathering/scarletthorn-map-tracking-plain-independent-1080.png',
-                 (41.87, -28.32))):
-            with self.subTest(path=path):
-                task = FeatureTask()
-                task.frame = cv2.imread(str(root / path))
-                self.assertIsNotNone(task.frame)
-                vector = module().read_map_relative(task, task.frame)
-                self.assertIsNotNone(vector)
-                self.assertAlmostEqual(delta[0], vector.delta[0], delta=2)
-                self.assertAlmostEqual(delta[1], vector.delta[1], delta=2)
-
-    def test_real_yellow_terrain_does_not_create_five_extra_player_arrows(self):
-        task = FeatureTask()
-        root = Path(__file__).resolve().parents[1]
-        task.frame = cv2.imread(str(root / 'tests/images/gathering/'
-                                   'scarletthorn-map-relative-yellow-terrain-1080.png'))
-        self.assertIsNotNone(task.frame)
-        self.assertFalse(task.frame[1026:1080].any(), 'Account watermark strip must stay redacted')
-        vector = module().read_map_relative(task, task.frame)
-        self.assertIsNotNone(vector)
-        self.assertAlmostEqual(911.5, vector.player[0], delta=2)
-        self.assertAlmostEqual(564.5, vector.player[1], delta=2)
-        self.assertAlmostEqual(48.5, vector.delta[0], delta=2)
-        self.assertAlmostEqual(-24.5, vector.delta[1], delta=2)
-
-    def test_two_real_bright_arrows_are_rejected_instead_of_selecting_nearest(self):
-        task = FeatureTask()
-        root = Path(__file__).resolve().parents[1]
-        frame = cv2.imread(str(root / 'tests/images/gathering/'
-                              'scarletthorn-map-relative-yellow-terrain-1080.png'))
-        self.assertIsNotNone(frame)
-        task.frame = frame.copy()
-        # Duplicate real arrow pixels in memory, never author a synthetic asset.
-        task.frame[300:365, 600:665] = frame[532:597, 875:940]
-        from src.task.gathering.route_task import find_tracking_marker
-        self.assertIsNotNone(find_tracking_marker(task, frame=task.frame))
-        self.assertIsNone(module().read_map_relative(task, task.frame))
+        stopped = TaskDisabledException('midair cancel')
+        original = task.sleep
+        def sleep(seconds):
+            if task.phase == 'flight':
+                raise stopped
+            original(seconds)
+        task.sleep = sleep
+        with self.assertRaises(TaskDisabledException) as caught:
+            self.run_flight(task)
+        self.assertIs(stopped, caught.exception)
+        self.assertFalse(any(e[:2] == ('key', 'space') for e in task.events))
+        self.assertIn(('up', 'space'), task.events)
 
 
 if __name__ == '__main__':

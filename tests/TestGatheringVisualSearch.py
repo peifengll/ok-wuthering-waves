@@ -69,6 +69,7 @@ class TestGatheringVisualSearch(unittest.TestCase):
             frame=np.zeros((720, 1280, 3), np.uint8),
             next_frame=lambda: None, prepare_input=lambda: None,
             leave_wall_if_climbing=lambda: False,
+            in_team_and_world=lambda: True,
             sleep=lambda _: None,
             info_set=lambda *args: None, screenshot=lambda *args, **kwargs: None,
             defend_if_needed=lambda: events.append(('combat',)),
@@ -126,6 +127,91 @@ class TestGatheringVisualSearch(unittest.TestCase):
             self.assertIs(ore, Task.find_and_approach_ore(task))
         self.assertFalse(any(event[0] in ('turn', 'w', 'a', 's', 'd') for event in events))
 
+    def test_native_visible_far_ore_can_be_followed_for_more_than_two_seconds(self):
+        task, events = self.task()
+        task._native_tracking = True
+        far, near = Box(630, 260, 20, 30), Box(600, 280, 80, 100)
+        views = [[far]] * 12 + [[near], [near]]
+        with patch.object(route_task, 'find_visible_ore', side_effect=views):
+            result = Task.find_and_approach_ore(task, sweep_when_empty=False)
+        self.assertIs(near, result)
+        moves = [event[1] for event in events if event[0] == 'w']
+        self.assertGreater(sum(moves), 2)
+        self.assertLessEqual(sum(moves), 8)
+        self.assertTrue(all(.25 < duration <= 1 for duration in moves))
+
+    def test_native_visible_follow_has_eight_second_input_limit_without_a_progress_test(self):
+        task, events = self.task()
+        task._native_tracking = True
+        with patch.object(route_task, 'find_visible_ore', return_value=[Box(630, 260, 20, 30)]):
+            with self.assertRaises(route_task.MiningResultUnconfirmed):
+                Task.find_and_approach_ore(task, sweep_when_empty=False)
+        self.assertAlmostEqual(8, sum(event[1] for event in events if event[0] == 'w'))
+        self.assertFalse(any(event[0] in ('m', 'a', 's', 'd') for event in events))
+
+    def test_native_follow_stops_when_the_confirmed_ore_is_lost_instead_of_sweeping(self):
+        task, events = self.task()
+        task._native_tracking = True
+        far = Box(630, 260, 20, 30)
+        views = iter(([far], [far], []))
+        with patch.object(route_task, 'find_visible_ore', side_effect=lambda frame: next(views, [])):
+            with self.assertRaises(route_task.MiningResultUnconfirmed):
+                Task.find_and_approach_ore(task)
+        self.assertEqual([('w', .9)], [e for e in events if e[0] != 'combat'])
+
+    def test_native_near_candidate_is_faced_again_and_reobserved_before_attack_handoff(self):
+        task, events = self.task()
+        task._native_tracking = True
+        side = Box(238, 226, 96, 122)
+        far = Box(630, 260, 20, 40)
+        near = Box(600, 280, 80, 100)
+        views = [[side], [side], [far], [far], [near], [near]]
+        with patch.object(route_task, 'find_visible_ore', side_effect=views):
+            result = Task.find_and_approach_ore(task, sweep_when_empty=False)
+        self.assertIs(near, result)
+        self.assertEqual([('turn', -100), ('w', .9)], [e for e in events if e[0] != 'combat'])
+
+    def test_native_follow_shortens_steps_as_visible_ore_grows(self):
+        task, events = self.task()
+        task._native_tracking = True
+        sizes = [(20, 30), (30, 55), (45, 75), (70, 100)]
+        views = []
+        for width, height in sizes:
+            ore = Box(640 - width / 2, 260, width, height)
+            views.extend(([ore], [ore]))
+        with patch.object(route_task, 'find_visible_ore', side_effect=views):
+            Task.find_and_approach_ore(task, sweep_when_empty=False)
+        self.assertEqual([.9, .6, .25], [e[1] for e in events if e[0] == 'w'])
+
+    def test_native_follow_propagates_fight_ended_between_steps_without_more_input(self):
+        from src.task.gathering.combat_guard import GatheringCombatEnded
+        task, events = self.task()
+        task._native_tracking = True
+        stopped = GatheringCombatEnded('reenter from current HUD')
+        checks = [0]
+        def defend():
+            checks[0] += 1
+            if checks[0] == 2:
+                raise stopped
+        task.defend_if_needed = defend
+        with patch.object(route_task, 'find_visible_ore', return_value=[Box(630, 260, 20, 30)]):
+            with self.assertRaises(GatheringCombatEnded) as caught:
+                Task.find_and_approach_ore(task, sweep_when_empty=False)
+        self.assertIs(stopped, caught.exception)
+        self.assertEqual([('w', .9)], events)
+
+    def test_legacy_calls_keep_the_original_two_second_short_step_limit(self):
+        for native, target in ((False, None), (True, Point(10, 10))):
+            with self.subTest(native=native, target=target):
+                task, events = self.task()
+                task._native_tracking = native
+                with patch.object(route_task, 'find_visible_ore', return_value=[Box(630, 260, 20, 30)]):
+                    with self.assertRaises(route_task.MiningResultUnconfirmed):
+                        Task.find_and_approach_ore(task, target, sweep_when_empty=False)
+                moves = [e[1] for e in events if e[0] == 'w']
+                self.assertAlmostEqual(2, sum(moves))
+                self.assertEqual({.25}, set(moves))
+
     def test_combat_failure_prevents_further_camera_or_movement(self):
         task, events = self.task()
         def dead():
@@ -134,6 +220,25 @@ class TestGatheringVisualSearch(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '倒下'):
             Task.find_and_approach_ore(task)
         self.assertEqual([], events)
+
+    def test_finished_fight_leaves_current_view_before_using_its_ore_or_movement(self):
+        from src.task.gathering.combat_guard import GatheringCombatEnded
+        task, events = self.task()
+        task._native_tracking = True
+        task.defend_if_needed = lambda: Task.defend_if_needed(task)
+        with patch.object(route_task, 'defend', return_value=True), \
+                patch.object(route_task, 'find_visible_ore') as find, self.assertRaises(GatheringCombatEnded):
+            Task.find_and_approach_ore(task, sweep_when_empty=False)
+        find.assert_not_called()
+        self.assertEqual([], events)
+
+    def test_ground_scan_steps_away_from_wall_before_turning(self):
+        task, events = self.task()
+        states = iter([True, False])
+        task.leave_wall_if_climbing = lambda: next(states)
+        task.in_team_and_world = lambda: True
+        self.assertTrue(Task.clear_wall_for_search(task))
+        self.assertEqual([('s', .9), ('combat',)], events)
 
     def test_mining_battle_recovery_reads_map_once_before_reacquiring(self):
         events = []

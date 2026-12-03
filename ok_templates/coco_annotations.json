@@ -2459,6 +2459,12 @@
       "file_name": "scarletthorn-map-tracking-plain-local-1080.png",
       "width": 1920,
       "height": 1080
+    },
+    {
+      "id": 325,
+      "file_name": "scarletthorn-minimap-edge-local.png",
+      "width": 1920,
+      "height": 1080
     }
   ],
   "annotations": [
@@ -7081,6 +7087,19 @@
       ],
       "area": 1920.0,
       "iscrowd": 0
+    },
+    {
+      "id": 493,
+      "image_id": 325,
+      "category_id": 331,
+      "bbox": [
+        171.0,
+        180.0,
+        20.0,
+        18.0
+      ],
+      "area": 360.0,
+      "iscrowd": 0
     }
   ],
   "categories": [
@@ -8722,6 +8741,11 @@
     {
       "id": 330,
       "name": "scarletthorn_map_tracking_plain_1080",
+      "supercategory": ""
+    },
+    {
+      "id": 331,
+      "name": "scarletthorn_minimap_tracking_edge",
       "supercategory": ""
     }
   ]

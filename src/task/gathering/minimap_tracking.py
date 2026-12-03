@@ -65,8 +65,82 @@ def _player_arrow(frame):
     return arrows[0]
 
 
+def _clipped_edge_carts(task, frame):
+    """Verify the existing basket core's visible inward half at a circular edge.
+
+    Inward half masks propose positions without requiring the hidden pixels.
+    Acceptance requires .85 over >=40% of the same exported template, with
+    substantial contrast and edges. No lower threshold or new sprite is used.
+    The fixed inner HUD disk excludes the rim/overlaid world for every bearing.
+    """
+    name = 'scarletthorn_minimap_tracking_edge'
+    source = task.executor.feature_set.get_feature_by_name(frame, name).mat
+    template = cv2.cvtColor(source, cv2.COLOR_BGR2GRAY)
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    height, width = template.shape
+    yy, xx = np.indices(template.shape)
+    edges = cv2.Canny(template, 40, 100) > 0
+    result = []
+    proposals = {}
+    for angle in np.arange(0, 2 * np.pi, np.pi / 8):
+        inward = ((xx - width / 2) * np.cos(angle)
+                  + (yy - height / 2) * np.sin(angle) <= -2).astype(np.uint8) * 255
+        for box in task.find_feature(name, frame=frame, threshold=.85, template=source,
+                                     mask_function=lambda _, mask=inward: mask,
+                                     box=Box(24, 20, 210, 205), use_gray_scale=True):
+            proposals[(box.x, box.y)] = box
+    for box in proposals.values():
+        center = box.x + width / 2, box.y + height / 2
+        if not 74 <= hypot(center[0] - 128, center[1] - 124) <= 96:
+            continue
+        visible = (xx + box.x - 128) ** 2 + (yy + box.y - 124) ** 2 <= 84 ** 2
+        if (np.count_nonzero(visible) < .4 * template.size
+                or np.std(template[visible]) < 25
+                or np.count_nonzero(visible & edges) < 20):
+            continue
+        patch = gray[box.y:box.y + height, box.x:box.x + width]
+        score = float(cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED,
+                                       mask=visible.astype(np.uint8) * 255)[0, 0])
+        if isfinite(score) and .85 <= score <= 1.000001:
+            result.append((center, min(score, 1.)))
+    return result
+
+
+def _basket_rail_carts(task, frame):
+    """Match the same basket's twin uprights/crossbar despite other HUD icons.
+
+    The exported core includes lower background that changes when a pickaxe or
+    down-arrow overlaps. Its interior rail mask retains both uprights and the
+    crossbar. A 3px blur reduces video antialiasing; .85 acceptance is unchanged,
+    with an additional .70 agreement check over the complete unblurred core.
+    """
+    name = 'scarletthorn_minimap_tracking_edge'
+    source = task.executor.feature_set.get_feature_by_name(frame, name).mat
+    template = cv2.cvtColor(source, cv2.COLOR_BGR2GRAY)
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    height, width = template.shape
+    yy, xx = np.indices(template.shape)
+    rails = ((xx >= 1) & (xx < width - 1) & (yy >= 1) & (yy < height * 5 / 9))
+    mask = rails.astype(np.uint8) * 255
+    result = []
+    for box in task.find_feature(name, frame=frame, threshold=.85,
+                                 template=cv2.GaussianBlur(template, (3, 3), 0),
+                                 mask_function=lambda _: mask, use_gray_scale=True,
+                                 frame_processor=lambda image: cv2.GaussianBlur(image, (3, 3), 0),
+                                 box=Box(24, 20, 210, 205)):
+        center = box.x + width / 2, box.y + height / 2
+        if hypot(center[0] - 128, center[1] - 124) + hypot(width, height) / 2 > 106:
+            continue
+        patch = gray[box.y:box.y + height, box.x:box.x + width]
+        agreement = float(cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED)[0, 0])
+        if (isfinite(agreement) and agreement >= .7
+                and isfinite(box.confidence) and .85 <= box.confidence <= 1):
+            result.append((center, box.confidence))
+    return result
+
+
 def read_minimap_tracking(task, frame) -> TrackingObservation:
-    """Read one complete cart sprite and the player arrow from the same frame."""
+    """Read one complete or circle-clipped cart and arrow from the same frame."""
     try:
         frame = _reference_frame(frame)
     except RuntimeError as error:
@@ -74,9 +148,11 @@ def read_minimap_tracking(task, frame) -> TrackingObservation:
     player, heading = _player_arrow(frame)
     carts = []
     try:
-        for name in ('scarletthorn_minimap_tracking', 'scarletthorn_minimap_tracking_small'):
+        for name in ('scarletthorn_minimap_tracking', 'scarletthorn_minimap_tracking_small',
+                     'scarletthorn_minimap_tracking_edge'):
             for box in task.find_feature(name, frame=frame, threshold=.85,
-                                         box=Box(24, 20, 210, 205)):
+                                         box=Box(24, 20, 210, 205),
+                                         use_gray_scale=name == 'scarletthorn_minimap_tracking_edge'):
                 center = box.x + box.width / 2, box.y + box.height / 2
                 if (not isfinite(box.confidence) or not .85 <= box.confidence <= 1
                         or hypot(center[0] - 128, center[1] - 124)
@@ -85,6 +161,11 @@ def read_minimap_tracking(task, frame) -> TrackingObservation:
                 if not any(hypot(center[0] - seen[0][0], center[1] - seen[0][1]) < 12
                            for seen in carts):
                     carts.append((center, box.confidence))
+        for center, confidence in (_clipped_edge_carts(task, frame)
+                                   + _basket_rail_carts(task, frame)):
+            if not any(hypot(center[0] - seen[0][0], center[1] - seen[0][1]) < 12
+                       for seen in carts):
+                carts.append((center, confidence))
     except ValueError as error:
         raise MinimapTrackingError('小地图追踪模板不可用，已停止移动。') from error
     if len(carts) != 1:

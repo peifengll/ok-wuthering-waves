@@ -61,7 +61,8 @@ class TestGatheringMinimapTracking(unittest.TestCase):
     def vision_task(self):
         features = FeatureSet(False, None, .002, .002,
                               template_folder=str(ROOT / 'assets/templates'))
-        return SimpleNamespace(find_feature=lambda name, *, frame, **kwargs:
+        return SimpleNamespace(executor=SimpleNamespace(feature_set=features),
+                               find_feature=lambda name, *, frame, **kwargs:
                                features.find_feature(frame, name, **kwargs))
 
     def observation(self, delta, heading=0):
@@ -77,6 +78,93 @@ class TestGatheringMinimapTracking(unittest.TestCase):
         self.assertLess(np.linalg.norm(np.array(seen.player) - (128, 124)), 15)
         self.assertTrue(20 <= seen.heading <= 80)
         self.assertGreater(seen.distance, 35)
+
+    def test_edge_basket_is_read_from_independent_real_hud_crops(self):
+        module = self.module()
+        for number in (2, 6, 12):
+            with self.subTest(number=number):
+                canvas = np.zeros((1080, 1920, 3), np.uint8)
+                canvas[20:225, 20:235] = self.frame(f'scarletthorn-minimap-edge-view-{number:02d}.png')
+                seen = module.read_minimap_tracking(self.vision_task(), canvas)
+                self.assertGreaterEqual(seen.confidence, .85)
+                self.assertTrue(175 <= seen.cart[0] <= 185)
+                self.assertTrue(184 <= seen.cart[1] <= 194)
+                self.assertGreater(seen.distance, 65)
+
+    def test_edge_basket_does_not_confuse_beacon_or_multiple_targets(self):
+        module = self.module()
+        source = cv2.imread(str(ROOT / 'ok_templates/scarletthorn-minimap-edge-local.png'))
+        self.assertIsNotNone(source)
+        no_cart = source.copy()
+        no_cart[168:201, 160:201] = 0
+        with self.assertRaises(module.MinimapTrackingError):
+            module.read_minimap_tracking(self.vision_task(), no_cart)
+        two = source.copy()
+        two[55:73, 70:90] = source[180:198, 171:191]
+        with self.assertRaises(module.MinimapTrackingError):
+            module.read_minimap_tracking(self.vision_task(), two)
+
+    def test_existing_basket_template_reads_real_circularly_clipped_markers(self):
+        for number, expected in ((1, (177, 192)), (2, (172, 196)), (7, (149, 206))):
+            with self.subTest(number=number):
+                canvas = np.zeros((1080, 1920, 3), np.uint8)
+                canvas[20:225, 20:235] = self.frame(f'scarletthorn-minimap-clipped-view-{number:02d}.png')
+                seen = self.module().read_minimap_tracking(self.vision_task(), canvas)
+                self.assertGreaterEqual(seen.confidence, .85)
+                np.testing.assert_allclose(seen.cart, expected, atol=2)
+
+    def test_partial_basket_matching_handles_each_circle_edge_and_rejects_two(self):
+        module, task = self.module(), self.vision_task()
+        source = cv2.imread(str(ROOT / 'ok_templates/scarletthorn-minimap-edge-local.png'))
+        template = task.executor.feature_set.get_feature_by_name(source, 'scarletthorn_minimap_tracking_edge').mat
+        empty = source.copy()
+        empty[168:201, 160:201] = 0
+        yy, xx = np.indices(empty.shape[:2])
+        disk = (xx - 128) ** 2 + (yy - 124) ** 2 <= 84 ** 2
+        frames = []
+        for angle in range(0, 360, 45):
+            radians = np.deg2rad(angle)
+            center = (round(128 + 84 * np.cos(radians)), round(124 + 84 * np.sin(radians)))
+            canvas = empty.copy()
+            x, y = center[0] - 10, center[1] - 9
+            canvas[y:y+18, x:x+20] = template
+            canvas[~disk] = 0
+            with self.subTest(angle=angle):
+                seen = module.read_minimap_tracking(task, canvas)
+                np.testing.assert_allclose(seen.cart, center, atol=2)
+            frames.append(canvas)
+        two = frames[0].copy()
+        two[31:49, 118:138] = frames[6][31:49, 118:138]
+        with self.assertRaises(module.MinimapTrackingError):
+            module.read_minimap_tracking(task, two)
+
+    def test_clipped_marker_removed_leaves_only_beacon_and_map_edges(self):
+        canvas = np.zeros((1080, 1920, 3), np.uint8)
+        canvas[20:225, 20:235] = self.frame('scarletthorn-minimap-clipped-view-01.png')
+        canvas[150:218, 140:210] = 0
+        with self.assertRaises(self.module().MinimapTrackingError):
+            self.module().read_minimap_tracking(self.vision_task(), canvas)
+
+    def test_real_basket_center_survives_overlaid_pickaxe_and_down_arrow(self):
+        for number, expected in ((1, (134, 193)), (2, (133, 186)), (3, (136, 179))):
+            with self.subTest(number=number):
+                canvas = np.zeros((1080, 1920, 3), np.uint8)
+                canvas[20:225, 20:235] = self.frame(f'scarletthorn-minimap-overlap-view-{number:02d}.png')
+                seen = self.module().read_minimap_tracking(self.vision_task(), canvas)
+                self.assertGreaterEqual(seen.confidence, .85)
+                np.testing.assert_allclose(seen.cart, expected, atol=2)
+
+    def test_overlapping_icons_without_basket_or_two_baskets_are_rejected(self):
+        canvas = np.zeros((1080, 1920, 3), np.uint8)
+        canvas[20:225, 20:235] = self.frame('scarletthorn-minimap-overlap-view-01.png')
+        no_basket = canvas.copy()
+        no_basket[182:207, 119:150] = 0
+        with self.assertRaises(self.module().MinimapTrackingError):
+            self.module().read_minimap_tracking(self.vision_task(), no_basket)
+        two = canvas.copy()
+        two[100:118, 180:200] = canvas[184:202, 124:144]
+        with self.assertRaises(self.module().MinimapTrackingError):
+            self.module().read_minimap_tracking(self.vision_task(), two)
 
     def test_native_720_capture_keeps_normalized_minimap_coordinates(self):
         module = self.module()

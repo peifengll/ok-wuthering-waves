@@ -93,6 +93,10 @@ class TestGatheringTrackerLoop(unittest.TestCase):
             task = TrackerFake(folder, areas=('A', 'A'), stocks=(18, 18),
                                next_selections=('travel_available',))
             task.collect_tracked_area = lambda counter: Task.collect_tracked_area(task, counter)
+            task.prepare_input = lambda: None
+            task.wait_in_team_and_world = lambda **kwargs: True
+            task.sleep = lambda _: None
+            task.clear_wall_for_search = lambda: True
             with patch('src.task.gathering.tracked_flight.approach_distant_tracker',
                        side_effect=GroundApproachBlocked('起飞前仍被岩壁阻挡')), \
                     patch('src.task.gathering.minimap_tracking.approach_tracked_area') as walk:
@@ -119,6 +123,61 @@ class TestGatheringTrackerLoop(unittest.TestCase):
             self.assertEqual(2, task.events.count(('collect',)))
             self.assertEqual(dict(before=10, after=15, increase=5, receipt_confirmed=5),
                              self.result(folder, 'inventory-result.json'))
+
+    def test_finished_fight_restarts_current_area_at_new_position_without_travel(self):
+        from src.task.gathering.combat_guard import GatheringCombatEnded
+        with tempfile.TemporaryDirectory() as folder:
+            task = TrackerFake(folder, stocks=(18, 20), areas=('A',))
+            positions = iter(['林地', '河岸', '岩壁'])
+            entries = []
+            def collect(counter):
+                entries.append((next(positions), task._nearby_source_bearing, counter))
+                if len(entries) < 3:
+                    counter.start_window([])
+                    counter.observe(['红针晶簇×1'])
+                    counter.finish_window()
+                    raise GatheringCombatEnded()
+                task._tracking_notice = 'refresh_pending'
+                return ''
+            task.collect_tracked_area = collect
+            def nearby(_):
+                task.events.append(('travel',))
+                return SimpleNamespace(status='already_tracked', nearby_bearing=90.)
+            self.run_tracker(task, travel=nearby)
+            self.assertEqual([('林地', 90.), ('河岸', None), ('岩壁', None)],
+                             [(position, bearing) for position, bearing, _ in entries])
+            self.assertEqual(1, len({id(counter) for _, _, counter in entries}))
+            self.assertEqual(1, task.events.count(('travel',)))
+            self.assertEqual([('source', False)], [e for e in task.events if e[0] == 'source'])
+            result = self.result(folder)
+            self.assertEqual((1, 2, 2), (result['areas_visited'], result['confirmed_scarletthorn'],
+                                        result['receipt_confirmed']))
+
+    def test_landed_circuit_moves_through_all_views_without_cart_updates(self):
+        from unittest.mock import Mock
+        from src.task.gathering.route_task import MiningResultUnconfirmed
+        task = Mock(artifact_directory=None, _tracking_notice=None)
+        task.observe_tracking_notice.return_value = None
+        task.find_and_approach_ore.side_effect = MiningResultUnconfirmed('空')
+        with patch('src.task.gathering.tracked_flight.approach_distant_tracker', return_value=True), \
+                patch('src.task.gathering.circuit_movement.sweep_sector') as move:
+            note = Task.collect_tracked_area(task, object())
+        self.assertEqual(12, move.call_count)
+        self.assertEqual(12, task.find_and_approach_ore.call_count)
+        self.assertIn('12', note)
+        task.mine_visible_nodes.assert_not_called()
+
+    def test_mined_circuit_follows_new_game_target_without_finishing_old_sweep(self):
+        from unittest.mock import Mock
+        task = Mock(artifact_directory=None, _tracking_notice=None)
+        task.observe_tracking_notice.side_effect = lambda: task._tracking_notice
+        task.mine_visible_nodes.side_effect = lambda *_a, **_kw: setattr(task, '_tracking_notice', 'advanced')
+        counter = object()
+        with patch('src.task.gathering.tracked_flight.approach_distant_tracker', return_value=False), \
+                patch('src.task.gathering.circuit_movement.sweep_sector') as move:
+            Task.collect_tracked_area(task, counter)
+        task.mine_visible_nodes.assert_called_once_with(counter, expected=1)
+        move.assert_not_called()
 
     def test_same_area_stops_and_receipts_cannot_inflate_actual_stock(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -10,6 +10,73 @@ import numpy as np
 from ok import Box
 
 
+def _shadow_crystals(image, hsv, scale):
+    """Read dim red-violet facets using their needles, cold cliff and dark base.
+
+    Shadow shifts the recorded crystals across red's hue wrap and into violet.
+    Small candidates keep their measured size: these permit approaching only,
+    while the caller's separate near-range gate still controls attacks.
+    """
+    raw = cv2.inRange(hsv, (145, 30, 85), (179, 140, 230))
+    allowed = np.full(raw.shape, 255, np.uint8)
+    allowed[:110, 900:] = 0  # Top-right menus/currency; central cliff is unobstructed.
+    allowed[:160, :300] = 0  # Minimap/quest and top-left menu controls.
+    allowed[580:] = 0
+    allowed[:, :90] = 0
+    allowed[:, 1200:] = 0
+    allowed[:385, 1140:] = 0
+    pink = raw & allowed
+    crossing = ((pink > 0) & (cv2.dilate(raw & ~allowed, np.ones((3, 3), np.uint8)) > 0))
+    clusters = cv2.morphologyEx(pink, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(clusters)
+    result = []
+    for label, (x, y, w, h, _) in enumerate(stats[1:], 1):
+        if not (8 <= w <= 220 and 14 <= h <= 300 and h >= w):
+            continue
+        count = cv2.countNonZero(pink[y:y + h, x:x + w])
+        small = w <= 45 and h <= 70
+        if not small and (w < 25 or h < 70):
+            continue
+        density = count / (w * h)
+        if count < (25 if small else 180) or density < (.10 if small else .20):
+            continue
+        contact = crossing[y:y + h, x:x + w] & (labels[y:y + h, x:x + w] == label)
+        contact[1:-1, 1:-1] = False
+        if np.count_nonzero(contact) >= 3:
+            continue
+        facets = cv2.cvtColor(image[y:y + h, x:x + w], cv2.COLOR_BGR2GRAY)
+        if cv2.countNonZero(cv2.Canny(facets, 40, 80)) < (.12 if small else .08) * w * h:
+            continue
+        context = hsv[max(0, y - 10):min(720, y + h + 10),
+                      max(0, x - 10):min(1280, x + w + 10)]
+        cool = ((context[:, :, 0] >= 85) & (context[:, :, 0] <= 125)
+                & (context[:, :, 2] < 170))
+        base = hsv[y + int(h * .7):min(720, y + h + max(8, int(h * .3))),
+                   max(0, x - 3):min(1280, x + w + 3)]
+        dark = (base[:, :, 2] < 115) & (base[:, :, 1] < 140)
+        if small:
+            strict = density >= .18 and np.mean(cool) >= .75 and np.mean(dark) >= .33
+            if not strict:
+                # Thin distant needles leave much of their bounding box empty.
+                # Require stronger positive evidence instead of accepting a
+                # low-density pink mark on cold scenery: multiple facets seated
+                # in the very dark center of a mineral socket.
+                if count < 50 or np.mean(cool) < .80:
+                    continue
+                socket = hsv[y + int(h * .85):min(720, y + h + max(4, int(h * .15))),
+                             x + int(w * .15):x + max(int(w * .85), int(w * .15) + 1)]
+                if np.mean(socket[:, :, 2] < 65) < .45:
+                    continue
+                _, _, facets_stats, _ = cv2.connectedComponentsWithStats(pink[y:y + h, x:x + w])
+                if np.count_nonzero(facets_stats[1:, cv2.CC_STAT_AREA] >= 3) < 2:
+                    continue
+        elif np.mean(cool) < .50 or np.mean(dark) < .45:
+            continue
+        result.append(Box(x * scale, y * scale, w * scale, h * scale,
+                          name='scarletthorn_visible_candidate'))
+    return result
+
+
 def find_visible_ore(frame) -> list[Box]:
     """Return candidate boxes in the input frame's pixel coordinate space.
 
@@ -85,4 +152,13 @@ def find_visible_ore(frame) -> list[Box]:
                 continue
         candidates.append(Box(x * scale, y * scale, w * scale, h * scale,
                               name='scarletthorn_visible_candidate'))
+    for shadow in _shadow_crystals(image, hsv, scale):
+        def overlaps(existing):
+            area = (max(0, min(existing.x + existing.width, shadow.x + shadow.width)
+                        - max(existing.x, shadow.x))
+                    * max(0, min(existing.y + existing.height, shadow.y + shadow.height)
+                          - max(existing.y, shadow.y)))
+            return area > .25 * min(existing.width * existing.height, shadow.width * shadow.height)
+        if not any(overlaps(existing) for existing in candidates):
+            candidates.append(shadow)
     return candidates

@@ -1,7 +1,8 @@
 """Synchronous gathering defense using the registered combat task's character AI.
 
-The 60-second deadline is checked between character actions, not by interrupting
-a skill. Trigger enablement and persistent combat settings are left unchanged.
+The 60-second deadline refuses another action after a fresh combat check; an
+already finished fight can return normally even when its last skill ran longer.
+Trigger enablement and persistent combat settings are left unchanged.
 """
 
 from time import monotonic
@@ -9,6 +10,10 @@ from time import monotonic
 from ok import TaskDisabledException
 from src.task.AutoCombatTask import AutoCombatTask
 from src.task.BaseCombatTask import CharDeadException, NotInCombatException
+
+
+class GatheringCombatEnded(Exception):
+    """The world is safe again. The gathering task may start a new approach."""
 
 
 def defend(task) -> bool:
@@ -39,8 +44,6 @@ def defend(task) -> bool:
                 raise RuntimeError('角色已倒下，已停止采集；请先复活并确认角色存活。')
             if not task.in_team_and_world():
                 raise RuntimeError('战斗保护未能确认大世界界面，已停止采集。')
-            if monotonic() >= deadline:
-                raise RuntimeError('采集防御战斗超时，已在动作边界停止。')
             previous_sleep_check = combat.in_sleep_check
             combat.in_sleep_check = True
             try:
@@ -60,7 +63,7 @@ def defend(task) -> bool:
                     raise RuntimeError('画面仍有敌人血条，但无法确认战斗目标，已停止采集。')
                 if fought:
                     combat.combat_end()
-                task.info_set('战斗保护', '战斗结束，请重新定位' if fought else '当前未发现敌人')
+                task.info_set('战斗保护', '战斗已结束' if fought else '当前未发现敌人')
                 return fought
             if index == 20:
                 raise RuntimeError('采集防御战斗已达20轮动作次数上限，已停止采集。')

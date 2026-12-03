@@ -6,10 +6,12 @@ marker, button, or notice never establishes resource depletion.
 """
 
 from dataclasses import dataclass, replace
-from math import hypot, isfinite
+from math import atan2, degrees, hypot, isfinite
+from time import monotonic
 from typing import Callable, Literal
 
 import cv2
+import numpy as np
 from ok import Box
 
 
@@ -48,6 +50,7 @@ class Selection:
     evidence: tuple[str, ...] = ()
     travel_button: Box | None = None
     reason: str = ''
+    nearby_bearing: float | None = None
 
 
 def _reference(frame):
@@ -57,6 +60,44 @@ def _reference(frame):
         raise RuntimeError('追踪界面截图尺寸无效，无法可靠识别。')
     return (frame if frame.shape[:2] == (1080, 1920)
             else cv2.resize(frame, (1920, 1080), interpolation=cv2.INTER_CUBIC))
+
+
+def read_map_player_arrow(frame) -> tuple[float, float] | None:
+    """Read one large-map UI arrow, in 1920 reference pixels, without input.
+
+    Geometry and pale/bright color checks preserve the previously verified
+    ``tracked_flight.read_map_relative`` detector; yellow terrain is insufficient.
+    """
+    reference = _reference(frame)
+    hsv = cv2.cvtColor(reference[108:1026, 96:1824], cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, (22, 100, 170), (34, 255, 255))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    players = []
+    for contour in contours:
+        left, top, width, height = cv2.boundingRect(contour)
+        area = cv2.contourArea(contour)
+        if not (25 <= width <= 75 and 25 <= height <= 75 and 200 <= area <= 1800):
+            continue
+        hull = cv2.convexHull(contour)
+        if not .55 <= area / cv2.contourArea(hull) <= .88:
+            continue
+        polygon = cv2.approxPolyDP(hull, .06 * cv2.arcLength(hull, True), True)
+        depth = max(cv2.pointPolygonTest(hull, (float(p[0]), float(p[1])), True)
+                    for p in contour.reshape(-1, 2))
+        if len(polygon) not in (3, 4) or depth < 4:
+            continue
+        silhouette = np.zeros((height, width), np.uint8)
+        shifted = contour - np.array((left, top), dtype=contour.dtype)
+        cv2.drawContours(silhouette, [shifted], -1, 255, -1)
+        pixels = hsv[top:top + height, left:left + width][silhouette > 0]
+        pale = (pixels[:, 1] <= 100) & (pixels[:, 2] >= 235)
+        bright = ((20 <= pixels[:, 0]) & (pixels[:, 0] <= 38)
+                  & (pixels[:, 1] >= 100) & (pixels[:, 2] >= 235))
+        if pale.mean() < .06 or bright.mean() < .12:
+            continue
+        (x, y), _ = cv2.minEnclosingCircle(contour)
+        players.append((float(x + 96), float(y + 108)))
+    return players[0] if len(players) == 1 else None
 
 
 def _text(box):
@@ -132,26 +173,56 @@ def _click(task, box):
                         (box.y + box.height / 2) / 1080, after_sleep=.7)
 
 
-def _track_from_here(task):
+def _try_nearby_tracking(task, frame, selection):
+    """Use only a known source's current map; never open or pan another map."""
+    if not selection.evidence or selection.evidence[0] != _TITLE_TEXT:
+        return None
+    player = read_map_player_arrow(frame)
+    if player is None:
+        return None
+    boxes = task.ocr(frame=_reference(frame), box=_PANEL)
+    controls = [box for box in boxes if _inside(box, _BUTTONS)
+                and _text(box) in ('追踪', '取消追踪')]
+    if len(controls) != 1:
+        return None
+    from .route_task import find_tracking_marker
+    cart = find_tracking_marker(task, frame=frame)
+    if cart is None:
+        return None
+    dx = cart.x + cart.width / 2 - player[0]
+    dy = cart.y + cart.height / 2 - player[1]
+    if hypot(dx, dy) > 120:
+        return None
+    if _text(controls[0]) == '追踪':
+        _click(task, controls[0])
+    return Selection('already_tracked', (_TITLE_TEXT, '近区直接追踪', _text(controls[0])),
+                     nearby_bearing=degrees(atan2(dy, dx)) % 360)
+
+
+def _track_from_here(task, deadline=None):
     from .minimap_tracking import MinimapTrackingError, read_minimap_tracking
 
-    previous = None
-    for _ in range(5):
+    deadline = monotonic() + 45 if deadline is None else deadline
+    world_reads = 0
+    for _ in range(226):
+        if monotonic() >= deadline:
+            break
         task.next_frame()
         if task.in_team_and_world():
             try:
-                current = read_minimap_tracking(task, task.frame)
+                read_minimap_tracking(task, task.frame)
             except MinimapTrackingError as error:
                 if error.__cause__ is not None:
                     raise  # Invalid capture/templates are not uncertain pixels.
-                previous = None  # Uncertain pixels do not establish arrival.
+                world_reads = 0  # Uncertain pixels do not establish arrival.
             else:
-                if (previous is not None and hypot(current.cart[0] - previous.cart[0],
-                                                   current.cart[1] - previous.cart[1]) <= 8):
-                    return Selection('arrived', (_TITLE_TEXT, '从当前位置追踪', '大世界两帧稳定矿车'))
-                previous = current
+                world_reads += 1
+                if world_reads >= 2:
+                    # Valid arrow/cart observations establish the HUD. Player
+                    # or camera movement need not leave their pixels unchanged.
+                    return Selection('arrived', (_TITLE_TEXT, '从当前位置追踪', '大世界两帧矿车识别'))
         else:
-            previous = None
+            world_reads = 0
         boxes = task.ocr(frame=_reference(task.frame), box=_PANEL)
         titles = [_text(box) for box in boxes if _inside(box, _TITLE)
                   and _text(box).endswith('富集区域')]
@@ -162,33 +233,49 @@ def _track_from_here(task):
                 if _text(controls[0]) == '追踪':
                     _click(task, controls[0])
                 return Selection('already_tracked', (_TITLE_TEXT, '从当前位置追踪'))
-        task.sleep(.2)
-    raise RuntimeError('取消绕远传送后，未能确认红针追踪按钮。')
+        remaining = deadline - monotonic()
+        if remaining > 0:
+            task.sleep(min(.2, remaining))
+    raise RuntimeError('等待云游戏转场后仍未能确认红针追踪按钮或大世界矿车，已停止。')
 
 
 def travel_selected_resource(task, reopen_source: Callable[[], object] | None = None) -> Selection:
     """Travel through verified controls, optionally reopening the source once.
 
-    ``already_tracked`` returns without claiming arrival or leaving the map. A
+    The verified source owns one 45-second transition budget, including loading
+    and temporary overlays. ``already_tracked`` does not claim world arrival. A
     caller can close verified overlays itself. Only ``arrived`` confirms world.
     Disabled-task and other input/OCR exceptions propagate without conversion.
     """
-    selection = inspect_selected_resource(task)
+    frame = task.frame
+    selection = inspect_selected_resource(task, frame=frame)
+    nearby = _try_nearby_tracking(task, frame, selection)
+    if nearby is not None:
+        return nearby
     if selection.status == 'unrecognized' and reopen_source is not None:
         reopen_source()
         task.next_frame()
-        selection = inspect_selected_resource(task)
+        frame = task.frame
+        selection = inspect_selected_resource(task, frame=frame)
+        nearby = _try_nearby_tracking(task, frame, selection)
+        if nearby is not None:
+            return nearby
     if selection.status in ('already_tracked', 'exhausted', 'refresh_pending'):
         return selection
     if selection.status != 'travel_available':
         raise RuntimeError(f'无法确认红针晶簇追踪来源，未执行前往。{selection.reason}')
+    deadline = monotonic() + 45
     _click(task, selection.travel_button)
 
     confirmations = 0
-    for attempt in range(8):
+    for _ in range(226):
+        if monotonic() >= deadline:
+            break
         task.next_frame()
         if task.in_team_and_world():
-            break
+            # The source/forward action was already verified. World confirms
+            # handoff to navigation, not arrival at an individual ore node.
+            return replace(selection, status='arrived', travel_button=None)
         reference = _reference(task.frame)
         boxes = task.ocr(frame=reference, box=_DIALOG)
         text = ''.join(_text(box) for box in boxes if _inside(box, _DIALOG))
@@ -197,15 +284,22 @@ def travel_selected_resource(task, reopen_source: Callable[[], object] | None = 
             if len(cancel) != 1:
                 raise RuntimeError('当前位置更近，但无法确认取消快速旅行的按钮。')
             _click(task, cancel[0])
-            return _track_from_here(task)
+            return _track_from_here(task, deadline)
         if _PROMPTS[0] in text:
+            if confirmations:
+                # The accepted prompt can remain on a stale cloud frame. Never
+                # click its coordinates again while a different dialog loads.
+                remaining = deadline - monotonic()
+                if remaining > 0:
+                    task.sleep(min(.25, remaining))
+                continue
             buttons = [box for box in boxes if _inside(box, _DIALOG) and _text(box) == '确认']
-            if len(buttons) != 1 or confirmations >= 2:
-                raise RuntimeError('快速旅行确认界面识别不唯一或反复出现，已停止。')
+            if len(buttons) != 1:
+                raise RuntimeError('快速旅行确认按钮识别不唯一，已停止。')
             _click(task, buttons[0])
             confirmations += 1
-        elif attempt < 7:
-            task.sleep(.25)
-    if task.wait_in_team_and_world(time_out=45) is not True:
-        raise RuntimeError('快速旅行后未能确认返回大世界，已停止。')
-    return replace(selection, status='arrived', travel_button=None)
+        else:
+            remaining = deadline - monotonic()
+            if remaining > 0:
+                task.sleep(min(.25, remaining))
+    raise RuntimeError('快速旅行转场等待结束，仍未能确认返回带红针追踪的大世界，已停止。')
