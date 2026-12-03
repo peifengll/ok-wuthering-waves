@@ -2175,3 +2175,20 @@ msgstr "에코 상자로 일일 활동을 보충하지 못했습니다. 일일 �
 #: src/task/DailyTask.py
 msgid "Could not return to the open world after the Echo box step: {error}"
 msgstr "에코 상자 단계 후 오픈 월드로 돌아가지 못했습니다: {error}"
+
+
+#: src/task/gathering/route_task.py
+msgid "Scarletthorn gathering (experimental)"
+msgstr "홍침수정원석 채집 (실험적)"
+
+#: src/task/gathering/route_task.py
+msgid "Use a living melee character. Follow tracked Scarletthorn in the recorded coastal area, or gather the three western camp deposits. Stops when localization or loot cannot be confirmed."
+msgstr "생존한 근접 캐릭터를 사용하세요. 기록된 해안 지역에서 추적 중인 홍침수정원석을 채집하거나 야영지 서쪽의 광맥 세 곳을 채집합니다. 위치 또는 획득 알림을 확인할 수 없으면 중지합니다."
+
+#: src/task/gathering/route_task.py
+msgid "Western camp route"
+msgstr "야영지 서쪽 고정 경로 사용"
+
+#: src/task/gathering/route_task.py
+msgid "Only enable for the recorded western camp route; otherwise use the selected tracked area."
+msgstr "기록된 야영지 서쪽 고정 경로를 사용할 때만 켜세요. 꺼져 있으면 선택한 추적 지역을 사용합니다."

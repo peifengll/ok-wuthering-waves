@@ -2223,3 +2223,20 @@ msgstr "声骸箱子日常补足失败，继续每日任务：{error}"
 #: src/task/DailyTask.py
 msgid "Could not return to the open world after the Echo box step: {error}"
 msgstr "声骸箱子流程结束后返回大世界失败：{error}"
+
+
+#: src/task/gathering/route_task.py
+msgid "Scarletthorn gathering (experimental)"
+msgstr "红针晶簇采集（实验性）"
+
+#: src/task/gathering/route_task.py
+msgid "Use a living melee character. Follow tracked Scarletthorn in the recorded coastal area, or gather the three western camp deposits. Stops when localization or loot cannot be confirmed."
+msgstr "请使用存活的近战角色。在已记录的海岸区域采集追踪中的红针晶簇，或采集营地西侧的三处矿点。定位或掉落回执无法确认时停止。"
+
+#: src/task/gathering/route_task.py
+msgid "Western camp route"
+msgstr "使用远望营地西侧固定路线"
+
+#: src/task/gathering/route_task.py
+msgid "Only enable for the recorded western camp route; otherwise use the selected tracked area."
+msgstr "开启后走远望营地西侧固定路线；关闭时使用已选中的追踪区域。"

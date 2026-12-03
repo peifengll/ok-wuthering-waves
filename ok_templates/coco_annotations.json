@@ -2381,6 +2381,90 @@
       "file_name": "echo_box.png",
       "width": 2560,
       "height": 1440
+    },
+    {
+      "id": 312,
+      "file_name": "scarletthorn-map-start.png",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "id": 313,
+      "file_name": "scarletthorn-map-tracking.png",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": 314,
+      "file_name": "scarletthorn-map-tracking-selected.png",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": 315,
+      "file_name": "scarletthorn-flight-equipped.png",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": 316,
+      "file_name": "scarletthorn-in-flight.png",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": 317,
+      "file_name": "scarletthorn-inventory-materials.png",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": 318,
+      "file_name": "scarletthorn-inventory-selected.png",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": 319,
+      "file_name": "scarletthorn-inventory-weapons.png",
+      "width": 1280,
+      "height": 720
+    },
+    {
+      "id": 320,
+      "file_name": "scarletthorn-map-tracking-selected-1080.png",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "id": 321,
+      "file_name": "scarletthorn-map-tracking-basket-1080.png",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "id": 322,
+      "file_name": "scarletthorn-minimap-tracking.png",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "id": 323,
+      "file_name": "scarletthorn-minimap-tracking-small.png",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "id": 324,
+      "file_name": "scarletthorn-map-tracking-plain-local-1080.png",
+      "width": 1920,
+      "height": 1080
+    },
+    {
+      "id": 325,
+      "file_name": "scarletthorn-minimap-edge-local.png",
+      "width": 1920,
+      "height": 1080
     }
   ],
   "annotations": [
@@ -6808,6 +6892,214 @@
       ],
       "area": 23328.0,
       "iscrowd": 0
+    },
+    {
+      "id": 477,
+      "image_id": 312,
+      "category_id": 316,
+      "bbox": [
+        805.0,
+        640.0,
+        200.0,
+        150.0
+      ],
+      "area": 30000.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 478,
+      "image_id": 312,
+      "category_id": 317,
+      "bbox": [
+        720.0,
+        810.0,
+        150.0,
+        150.0
+      ],
+      "area": 22500.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 480,
+      "image_id": 314,
+      "category_id": 319,
+      "bbox": [
+        615.0,
+        339.0,
+        48.0,
+        41.0
+      ],
+      "area": 1968.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 481,
+      "image_id": 315,
+      "category_id": 320,
+      "bbox": [
+        1006.0,
+        625.0,
+        34.0,
+        36.0
+      ],
+      "area": 1224.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 482,
+      "image_id": 316,
+      "category_id": 321,
+      "bbox": [
+        935.0,
+        625.0,
+        38.0,
+        40.0
+      ],
+      "area": 1520.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 483,
+      "image_id": 313,
+      "category_id": 318,
+      "bbox": [
+        679.0,
+        336.0,
+        39.0,
+        34.0
+      ],
+      "area": 1326.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 484,
+      "image_id": 313,
+      "category_id": 322,
+      "bbox": [
+        687.0,
+        343.0,
+        23.0,
+        20.0
+      ],
+      "area": 460.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 485,
+      "image_id": 317,
+      "category_id": 323,
+      "bbox": [
+        144.0,
+        410.0,
+        41.0,
+        78.0
+      ],
+      "area": 3198.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 486,
+      "image_id": 318,
+      "category_id": 324,
+      "bbox": [
+        31.0,
+        474.0,
+        38.0,
+        28.0
+      ],
+      "area": 1064.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 487,
+      "image_id": 319,
+      "category_id": 325,
+      "bbox": [
+        31.0,
+        474.0,
+        38.0,
+        28.0
+      ],
+      "area": 1064.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 488,
+      "image_id": 320,
+      "category_id": 326,
+      "bbox": [
+        923.0,
+        508.0,
+        72.0,
+        62.0
+      ],
+      "area": 4464.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 489,
+      "image_id": 321,
+      "category_id": 327,
+      "bbox": [
+        935.0,
+        528.0,
+        50.0,
+        40.0
+      ],
+      "area": 2000.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 490,
+      "image_id": 322,
+      "category_id": 328,
+      "bbox": [
+        180.0,
+        114.0,
+        24.0,
+        18.0
+      ],
+      "area": 432.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 491,
+      "image_id": 323,
+      "category_id": 329,
+      "bbox": [
+        99.0,
+        138.0,
+        23.0,
+        18.0
+      ],
+      "area": 414.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 492,
+      "image_id": 324,
+      "category_id": 330,
+      "bbox": [
+        940.0,
+        522.0,
+        40.0,
+        48.0
+      ],
+      "area": 1920.0,
+      "iscrowd": 0
+    },
+    {
+      "id": 493,
+      "image_id": 325,
+      "category_id": 331,
+      "bbox": [
+        171.0,
+        180.0,
+        20.0,
+        18.0
+      ],
+      "area": 360.0,
+      "iscrowd": 0
     }
   ],
   "categories": [
@@ -7612,11 +7904,6 @@
       "supercategory": ""
     },
     {
-      "id": 302,
-      "name": "has_target_cloud",
-      "supercategory": ""
-    },
-    {
       "id": 162,
       "name": "illusive_realm_exit",
       "supercategory": ""
@@ -7764,11 +8051,6 @@
     {
       "id": 191,
       "name": "no_target_169",
-      "supercategory": ""
-    },
-    {
-      "id": 303,
-      "name": "no_target_cloud",
       "supercategory": ""
     },
     {
@@ -8317,6 +8599,16 @@
       "supercategory": ""
     },
     {
+      "id": 302,
+      "name": "has_target_cloud",
+      "supercategory": ""
+    },
+    {
+      "id": 303,
+      "name": "no_target_cloud",
+      "supercategory": ""
+    },
+    {
       "id": 304,
       "name": "echo_box_item_1",
       "supercategory": ""
@@ -8374,6 +8666,86 @@
     {
       "id": 315,
       "name": "echo_box_item_1_selected",
+      "supercategory": ""
+    },
+    {
+      "id": 316,
+      "name": "scarletthorn_map_anchor",
+      "supercategory": ""
+    },
+    {
+      "id": 317,
+      "name": "scarletthorn_map_coast_anchor",
+      "supercategory": ""
+    },
+    {
+      "id": 318,
+      "name": "scarletthorn_map_tracking",
+      "supercategory": ""
+    },
+    {
+      "id": 319,
+      "name": "scarletthorn_map_tracking_selected",
+      "supercategory": ""
+    },
+    {
+      "id": 320,
+      "name": "scarletthorn_flight_equipped",
+      "supercategory": ""
+    },
+    {
+      "id": 321,
+      "name": "scarletthorn_in_flight",
+      "supercategory": ""
+    },
+    {
+      "id": 322,
+      "name": "scarletthorn_map_tracking_core",
+      "supercategory": ""
+    },
+    {
+      "id": 323,
+      "name": "scarletthorn_bag_item",
+      "supercategory": ""
+    },
+    {
+      "id": 324,
+      "name": "scarletthorn_materials_tab",
+      "supercategory": ""
+    },
+    {
+      "id": 325,
+      "name": "scarletthorn_materials_tab_unselected",
+      "supercategory": ""
+    },
+    {
+      "id": 326,
+      "name": "scarletthorn_map_tracking_selected_1080",
+      "supercategory": ""
+    },
+    {
+      "id": 327,
+      "name": "scarletthorn_map_tracking_basket_1080",
+      "supercategory": ""
+    },
+    {
+      "id": 328,
+      "name": "scarletthorn_minimap_tracking",
+      "supercategory": ""
+    },
+    {
+      "id": 329,
+      "name": "scarletthorn_minimap_tracking_small",
+      "supercategory": ""
+    },
+    {
+      "id": 330,
+      "name": "scarletthorn_map_tracking_plain_1080",
+      "supercategory": ""
+    },
+    {
+      "id": 331,
+      "name": "scarletthorn_minimap_tracking_edge",
       "supercategory": ""
     }
   ]

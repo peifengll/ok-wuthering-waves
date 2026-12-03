@@ -1,14 +1,14 @@
 <div align="center">
   <h1 align="center">
-    <img src="icons/icon.png" width="200" alt="ok-ww logo"/>
+    <img src="icons/shisui.png" width="160" alt="鸣潮拾穗"/>
     <br/>
-    ok-ww
+    鸣潮拾穗
   </h1>
 
   <p>
-    一个基于图像识别的鸣潮自动化程序，支持后台运行，基于 <a href="https://ok-script.com">ok-script</a> 开发。
+    自用的鸣潮图像自动化工具，内部名称 shisui，支持后台运行。
     <br />
-    An image-recognition-based automation tool for Wuthering Waves, with background mode support, developed with <a href="https://ok-script.com">ok-script</a>.
+    A personal Wuthering Waves automation fork with a separate application identity.
   </p>
 
   <p><i>通过 Windows 接口模拟用户进行操作，无内存读取、无文件修改</i></p>
@@ -18,11 +18,15 @@
 <div align="center">
 
 ![平台](https://img.shields.io/badge/platform-Windows-blue)
-[![Discord](https://img.shields.io/discord/296598043787132928?color=5865f2&label=%20Discord)](https://discord.gg/vVyCatEBgA)
 
 </div>
 
-<p align="center"><strong>官方网站：</strong> <a href="https://ok-script.com/ok-ww">https://ok-script.com/ok-ww</a></p>
+<p align="center"><strong>自用仓库：</strong> <a href="https://github.com/peifengll/ok-wuthering-waves">peifengll/ok-wuthering-waves</a></p>
+
+本分支基于 [OK-WW](https://github.com/ok-oldking/ok-wuthering-waves) 和
+[ok-script](https://ok-script.com) 开发，保留原项目许可和作者署名。
+窗口与快捷方式使用“鸣潮拾穗”，打包后的启动器使用 `shisui.exe`，运行进程使用
+`shisui-runtime.exe`。自用运行说明见 [独立运行与安装](docs/development/self-use.md)。
 
 ### [English](docs/en/index.md) | 中文说明 | [繁體中文](docs/zh-TW/index.md) | [日本語](docs/ja/index.md)
 
